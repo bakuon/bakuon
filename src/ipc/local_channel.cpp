@@ -1,57 +1,140 @@
 #include <bakuon/ipc/local_channel.hpp>
 #include <bakuon/platform/platform.hpp>
-
 #include <atomic>
+#include <chrono>
+#include <limits>
 #include <string>
 #include <utility>
-
 #if defined(_WIN32)
 #    define NOMINMAX
 #    include <windows.h>
 #else
 #    include <boost/asio.hpp>
+#    include <cerrno>
+#    include <poll.h>
+#    include <sys/socket.h>
 #    include <unistd.h>
 #endif
-
 namespace bakuon::ipc {
-
 core::Status encode_frame(const protocol::v1::Envelope&, std::string&);
 std::uint32_t decode_frame_size(const unsigned char*);
-
-#if defined(_WIN32)
 namespace {
-core::Status write_exact(HANDLE handle, const char* data, std::size_t size)
-{
+#if defined(_WIN32)
+struct EventHandle final {
+    HANDLE value{CreateEventA(nullptr, TRUE, FALSE, nullptr)};
+    ~EventHandle() { if (value) CloseHandle(value); }
+};
+[[nodiscard]] DWORD timeout_value(std::chrono::milliseconds timeout) noexcept {
+    if (timeout == std::chrono::milliseconds::max()) return INFINITE;
+    const auto count = timeout.count();
+    if (count <= 0) return 0;
+    return static_cast<DWORD>(count > static_cast<std::int64_t>(INFINITE - 1)
+                                  ? INFINITE - 1 : count);
+}
+[[nodiscard]] core::Status wait_overlapped(HANDLE handle, OVERLAPPED& operation,
+                                            std::chrono::milliseconds timeout) {
+    const DWORD result = WaitForSingleObject(operation.hEvent, timeout_value(timeout));
+    if (result == WAIT_TIMEOUT) {
+        (void)CancelIoEx(handle, &operation);
+        (void)WaitForSingleObject(operation.hEvent, INFINITE);
+        return core::Status::error(core::ErrorCode::Timeout, "named pipe operation timed out");
+    }
+    if (result != WAIT_OBJECT_0)
+        return core::Status::error(core::ErrorCode::Io, "waiting for named pipe failed",
+                                   GetLastError());
+    return core::Status::ok();
+}
+[[nodiscard]] core::Status transfer_exact(HANDLE handle, char* data, std::size_t size,
+                                           bool writing, std::chrono::milliseconds timeout) {
     std::size_t offset{};
     while (offset < size) {
-        DWORD written{};
-        const auto chunk = static_cast<DWORD>(size - offset);
-        if (!WriteFile(handle, data + offset, chunk, &written, nullptr) || written == 0)
-            return core::Status::error(core::ErrorCode::Io, "named pipe write failed",
-                                       GetLastError());
-        offset += written;
+        EventHandle event;
+        if (!event.value)
+            return core::Status::error(core::ErrorCode::Io, "CreateEvent failed", GetLastError());
+        OVERLAPPED operation{};
+        operation.hEvent = event.value;
+        DWORD transferred{};
+        const auto remaining = size - offset;
+        const DWORD chunk = static_cast<DWORD>(
+            remaining > static_cast<std::size_t>(std::numeric_limits<DWORD>::max())
+                ? std::numeric_limits<DWORD>::max() : remaining);
+        const BOOL completed = writing
+            ? WriteFile(handle, data + offset, chunk, &transferred, &operation)
+            : ReadFile(handle, data + offset, chunk, &transferred, &operation);
+        if (!completed) {
+            const DWORD error = GetLastError();
+            if (error != ERROR_IO_PENDING)
+                return core::Status::error(core::ErrorCode::Io,
+                    writing ? "named pipe write failed" : "named pipe read failed", error);
+            auto status = wait_overlapped(handle, operation, timeout);
+            if (!status) return status;
+            if (!GetOverlappedResult(handle, &operation, &transferred, FALSE))
+                return core::Status::error(core::ErrorCode::Io,
+                    "named pipe transfer completion failed", GetLastError());
+        }
+        if (transferred == 0)
+            return core::Status::error(core::ErrorCode::Io, "named pipe closed during transfer");
+        offset += transferred;
     }
     return core::Status::ok();
 }
-
-core::Status read_exact(HANDLE handle, char* data, std::size_t size)
-{
+#else
+[[nodiscard]] int poll_timeout(std::chrono::milliseconds timeout) noexcept {
+    if (timeout == std::chrono::milliseconds::max()) return -1;
+    const auto count = timeout.count();
+    if (count <= 0) return 0;
+    return static_cast<int>(count > std::numeric_limits<int>::max()
+                                ? std::numeric_limits<int>::max() : count);
+}
+[[nodiscard]] core::Status wait_descriptor(int descriptor, short events,
+                                            std::chrono::milliseconds timeout) {
+    const auto deadline = timeout == std::chrono::milliseconds::max()
+        ? std::chrono::steady_clock::time_point::max()
+        : std::chrono::steady_clock::now() + timeout;
+    for (;;) {
+        auto remaining = timeout;
+        if (deadline != std::chrono::steady_clock::time_point::max()) {
+            const auto now = std::chrono::steady_clock::now();
+            if (now >= deadline)
+                return core::Status::error(core::ErrorCode::Timeout, "IPC operation timed out");
+            remaining = std::chrono::duration_cast<std::chrono::milliseconds>(deadline - now);
+            if (remaining.count() == 0) remaining = std::chrono::milliseconds{1};
+        }
+        pollfd state{descriptor, events, 0};
+        const int result = ::poll(&state, 1, poll_timeout(remaining));
+        if (result > 0) return core::Status::ok();
+        if (result == 0)
+            return core::Status::error(core::ErrorCode::Timeout, "IPC operation timed out");
+        if (errno != EINTR)
+            return core::Status::error(core::ErrorCode::Io, "poll failed", errno);
+    }
+}
+[[nodiscard]] core::Status transfer_exact(int descriptor, char* data, std::size_t size,
+                                           bool writing, std::chrono::milliseconds timeout) {
     std::size_t offset{};
     while (offset < size) {
-        DWORD received{};
-        const auto chunk = static_cast<DWORD>(size - offset);
-        if (!ReadFile(handle, data + offset, chunk, &received, nullptr) || received == 0)
-            return core::Status::error(core::ErrorCode::Io, "named pipe read failed",
-                                       GetLastError());
-        offset += received;
+        const auto transferred = writing
+            ? ::send(descriptor, data + offset, size - offset, MSG_NOSIGNAL)
+            : ::recv(descriptor, data + offset, size - offset, 0);
+        if (transferred > 0) {
+            offset += static_cast<std::size_t>(transferred);
+            continue;
+        }
+        if (transferred == 0)
+            return core::Status::error(core::ErrorCode::Io, "IPC peer closed the connection");
+        if (errno == EINTR) continue;
+        if (errno == EAGAIN || errno == EWOULDBLOCK) {
+            auto status = wait_descriptor(descriptor, writing ? POLLOUT : POLLIN, timeout);
+            if (!status) return status;
+            continue;
+        }
+        return core::Status::error(core::ErrorCode::Io, "IPC transfer failed", errno);
     }
     return core::Status::ok();
 }
-} // namespace
 #endif
-
-struct LocalChannel::Impl
-{
+} // namespace
+struct LocalChannel::Impl {
 #if defined(_WIN32)
     HANDLE handle{INVALID_HANDLE_VALUE};
     HANDLE pending{INVALID_HANDLE_VALUE};
@@ -61,162 +144,181 @@ struct LocalChannel::Impl
     std::unique_ptr<boost::asio::local::stream_protocol::acceptor> acceptor;
 #endif
 };
-
 LocalChannel::LocalChannel() : impl_(std::make_unique<Impl>()) {}
-
-LocalChannel::~LocalChannel()
-{
+LocalChannel::~LocalChannel() {
 #if defined(_WIN32)
     if (impl_) {
-        if (impl_->handle != INVALID_HANDLE_VALUE)
-            CloseHandle(impl_->handle);
-        if (impl_->pending != INVALID_HANDLE_VALUE)
-            CloseHandle(impl_->pending);
+        if (impl_->handle != INVALID_HANDLE_VALUE) CloseHandle(impl_->handle);
+        if (impl_->pending != INVALID_HANDLE_VALUE) CloseHandle(impl_->pending);
     }
 #else
     if (impl_ && impl_->acceptor) {
         boost::system::error_code error;
         const auto path = impl_->acceptor->local_endpoint(error).path();
         impl_->acceptor->close(error);
-        if (!path.empty())
-            (void)::unlink(path.c_str());
+        if (!path.empty()) (void)::unlink(path.c_str());
     }
 #endif
 }
-
 LocalChannel::LocalChannel(LocalChannel&&) noexcept = default;
 LocalChannel& LocalChannel::operator=(LocalChannel&&) noexcept = default;
-
-core::Status LocalChannel::connect(const std::string& endpoint)
-{
-    if (!impl_)
-        impl_ = std::make_unique<Impl>();
+core::Status LocalChannel::connect(std::string_view endpoint, std::chrono::milliseconds timeout) {
+    if (!impl_) impl_ = std::make_unique<Impl>();
 #if defined(_WIN32)
-    const HANDLE handle = CreateFileA(endpoint.c_str(), GENERIC_READ | GENERIC_WRITE, 0,
-                                      nullptr, OPEN_EXISTING, 0, nullptr);
+    const std::string path(endpoint);
+    if (!WaitNamedPipeA(path.c_str(), timeout_value(timeout))) {
+        const DWORD error = GetLastError();
+        return core::Status::error(error == ERROR_SEM_TIMEOUT ? core::ErrorCode::Timeout
+                                                               : core::ErrorCode::Io,
+                                   "waiting for named pipe failed", error);
+    }
+    const HANDLE handle = CreateFileA(path.c_str(), GENERIC_READ | GENERIC_WRITE, 0, nullptr,
+                                      OPEN_EXISTING, FILE_FLAG_OVERLAPPED, nullptr);
     if (handle == INVALID_HANDLE_VALUE)
         return core::Status::error(core::ErrorCode::Io, "open named pipe failed", GetLastError());
     impl_->handle = handle;
 #else
+    const boost::asio::local::stream_protocol::endpoint target{std::string(endpoint)};
     impl_->socket = std::make_unique<boost::asio::local::stream_protocol::socket>(impl_->io);
     boost::system::error_code error;
-    impl_->socket->connect(boost::asio::local::stream_protocol::endpoint(endpoint), error);
-    if (error)
-        return core::Status::error(core::ErrorCode::Io, error.message(), error.value());
+    impl_->socket->open(boost::asio::local::stream_protocol(), error);
+    if (error) return core::Status::error(core::ErrorCode::Io, error.message(), error.value());
+    impl_->socket->non_blocking(true, error);
+    if (error) return core::Status::error(core::ErrorCode::Io, error.message(), error.value());
+    const int result = ::connect(impl_->socket->native_handle(), target.data(),
+                                 static_cast<socklen_t>(target.size()));
+    if (result != 0 && errno != EINPROGRESS)
+        return core::Status::error(core::ErrorCode::Io, "Unix socket connect failed", errno);
+    if (result != 0) {
+        auto status = wait_descriptor(impl_->socket->native_handle(), POLLOUT, timeout);
+        if (!status) return status;
+        int socket_error{};
+        socklen_t error_size = sizeof(socket_error);
+        if (::getsockopt(impl_->socket->native_handle(), SOL_SOCKET, SO_ERROR, &socket_error,
+                         &error_size) != 0)
+            return core::Status::error(core::ErrorCode::Io, "getsockopt failed", errno);
+        if (socket_error != 0)
+            return core::Status::error(core::ErrorCode::Io, "Unix socket connect failed",
+                                       socket_error);
+    }
 #endif
     return core::Status::ok();
 }
-
-core::Status LocalChannel::listen(const std::string& endpoint)
-{
-    if (!impl_)
-        impl_ = std::make_unique<Impl>();
+core::Status LocalChannel::listen(std::string_view endpoint) {
+    if (!impl_) impl_ = std::make_unique<Impl>();
 #if defined(_WIN32)
-    impl_->pending = CreateNamedPipeA(endpoint.c_str(), PIPE_ACCESS_DUPLEX,
-                                      PIPE_TYPE_BYTE | PIPE_READMODE_BYTE | PIPE_WAIT,
-                                      1, 65536, 65536, 0, nullptr);
+    const std::string path(endpoint);
+    impl_->pending = CreateNamedPipeA(path.c_str(), PIPE_ACCESS_DUPLEX | FILE_FLAG_OVERLAPPED,
+        PIPE_TYPE_BYTE | PIPE_READMODE_BYTE | PIPE_WAIT, 1, 65536, 65536, 0, nullptr);
     if (impl_->pending == INVALID_HANDLE_VALUE)
         return core::Status::error(core::ErrorCode::Io, "CreateNamedPipe failed", GetLastError());
 #else
     impl_->acceptor = std::make_unique<boost::asio::local::stream_protocol::acceptor>(impl_->io);
     boost::system::error_code error;
-    (void)::unlink(endpoint.c_str());
+    const std::string path(endpoint);
+    (void)::unlink(path.c_str());
     impl_->acceptor->open();
-    impl_->acceptor->bind(boost::asio::local::stream_protocol::endpoint(endpoint), error);
-    if (error)
-        return core::Status::error(core::ErrorCode::Io, error.message(), error.value());
+    impl_->acceptor->bind(boost::asio::local::stream_protocol::endpoint(path), error);
+    if (error) return core::Status::error(core::ErrorCode::Io, error.message(), error.value());
     impl_->acceptor->listen(1, error);
-    if (error)
-        return core::Status::error(core::ErrorCode::Io, error.message(), error.value());
+    if (error) return core::Status::error(core::ErrorCode::Io, error.message(), error.value());
+    impl_->acceptor->non_blocking(true, error);
+    if (error) return core::Status::error(core::ErrorCode::Io, error.message(), error.value());
 #endif
     return core::Status::ok();
 }
-
-core::Status LocalChannel::accept(LocalChannel& client)
-{
+core::Status LocalChannel::accept(LocalChannel& client, std::chrono::milliseconds timeout) {
     if (!impl_ || !client.impl_)
         return core::Status::error(core::ErrorCode::InvalidArgument, "invalid channel");
 #if defined(_WIN32)
-    if (!ConnectNamedPipe(impl_->pending, nullptr) && GetLastError() != ERROR_PIPE_CONNECTED)
-        return core::Status::error(core::ErrorCode::Io, "ConnectNamedPipe failed", GetLastError());
+    EventHandle event;
+    if (!event.value)
+        return core::Status::error(core::ErrorCode::Io, "CreateEvent failed", GetLastError());
+    OVERLAPPED operation{};
+    operation.hEvent = event.value;
+    const BOOL connected = ConnectNamedPipe(impl_->pending, &operation);
+    if (!connected) {
+        const DWORD error = GetLastError();
+        if (error != ERROR_IO_PENDING && error != ERROR_PIPE_CONNECTED)
+            return core::Status::error(core::ErrorCode::Io, "ConnectNamedPipe failed", error);
+        if (error == ERROR_IO_PENDING) {
+            auto status = wait_overlapped(impl_->pending, operation, timeout);
+            if (!status) return status;
+            DWORD ignored{};
+            if (!GetOverlappedResult(impl_->pending, &operation, &ignored, FALSE))
+                return core::Status::error(core::ErrorCode::Io,
+                    "ConnectNamedPipe completion failed", GetLastError());
+        }
+    }
     client.impl_->handle = std::exchange(impl_->pending, INVALID_HANDLE_VALUE);
 #else
-    client.impl_->socket = std::make_unique<boost::asio::local::stream_protocol::socket>(
-        client.impl_->io);
+    client.impl_->socket =
+        std::make_unique<boost::asio::local::stream_protocol::socket>(client.impl_->io);
+    for (;;) {
+        boost::system::error_code error;
+        impl_->acceptor->accept(*client.impl_->socket, error);
+        if (!error) break;
+        if (error != boost::asio::error::would_block && error != boost::asio::error::try_again)
+            return core::Status::error(core::ErrorCode::Io, error.message(), error.value());
+        auto status = wait_descriptor(impl_->acceptor->native_handle(), POLLIN, timeout);
+        if (!status) return status;
+    }
     boost::system::error_code error;
-    impl_->acceptor->accept(*client.impl_->socket, error);
-    if (error)
-        return core::Status::error(core::ErrorCode::Io, error.message(), error.value());
+    client.impl_->socket->non_blocking(true, error);
+    if (error) return core::Status::error(core::ErrorCode::Io, error.message(), error.value());
 #endif
     return core::Status::ok();
 }
-
-core::Status LocalChannel::send(const protocol::v1::Envelope& message)
-{
+core::Status LocalChannel::send(const protocol::v1::Envelope& message,
+                                std::chrono::milliseconds timeout) {
     if (!valid())
         return core::Status::error(core::ErrorCode::NotFound, "channel is not connected");
     std::string frame;
     auto status = encode_frame(message, frame);
-    if (!status)
-        return status;
+    if (!status) return status;
 #if defined(_WIN32)
-    return write_exact(impl_->handle, frame.data(), frame.size());
+    return transfer_exact(impl_->handle, frame.data(), frame.size(), true, timeout);
 #else
-    boost::system::error_code error;
-    boost::asio::write(*impl_->socket, boost::asio::buffer(frame), error);
-    if (error)
-        return core::Status::error(core::ErrorCode::Io, error.message(), error.value());
-    return core::Status::ok();
+    return transfer_exact(impl_->socket->native_handle(), frame.data(), frame.size(), true, timeout);
 #endif
 }
-
-core::Status LocalChannel::receive(protocol::v1::Envelope& message, std::uint32_t max_bytes)
-{
+core::Status LocalChannel::receive(protocol::v1::Envelope& message, std::uint32_t max_bytes,
+                                   std::chrono::milliseconds timeout) {
     if (!valid())
         return core::Status::error(core::ErrorCode::NotFound, "channel is not connected");
     unsigned char header[4]{};
 #if defined(_WIN32)
-    auto header_status = read_exact(impl_->handle, reinterpret_cast<char*>(header), sizeof(header));
-    if (!header_status)
-        return header_status;
+    auto status = transfer_exact(impl_->handle, reinterpret_cast<char*>(header), sizeof(header),
+                                 false, timeout);
 #else
-    boost::system::error_code error;
-    boost::asio::read(*impl_->socket, boost::asio::buffer(header), error);
-    if (error)
-        return core::Status::error(core::ErrorCode::Io, error.message(), error.value());
+    auto status = transfer_exact(impl_->socket->native_handle(), reinterpret_cast<char*>(header),
+                                 sizeof(header), false, timeout);
 #endif
+    if (!status) return status;
     const auto size = decode_frame_size(header);
-    if (size == 0 || size > max_bytes)
+    if (size == 0 || size > max_bytes || size > kMaxMessageBytes)
         return core::Status::error(core::ErrorCode::Protocol, "invalid frame length");
-
     std::string payload(size, '\0');
 #if defined(_WIN32)
-    auto payload_status = read_exact(impl_->handle, payload.data(), payload.size());
-    if (!payload_status)
-        return payload_status;
+    status = transfer_exact(impl_->handle, payload.data(), payload.size(), false, timeout);
 #else
-    boost::asio::read(*impl_->socket, boost::asio::buffer(payload), error);
-    if (error)
-        return core::Status::error(core::ErrorCode::Io, error.message(), error.value());
+    status = transfer_exact(impl_->socket->native_handle(), payload.data(), payload.size(), false,
+                            timeout);
 #endif
+    if (!status) return status;
     if (!message.ParseFromArray(payload.data(), static_cast<int>(payload.size())))
         return core::Status::error(core::ErrorCode::Protocol, "invalid protobuf payload");
     return core::Status::ok();
 }
-
-bool LocalChannel::valid() const noexcept
-{
-    if (!impl_)
-        return false;
+bool LocalChannel::valid() const noexcept {
+    if (!impl_) return false;
 #if defined(_WIN32)
     return impl_->handle != INVALID_HANDLE_VALUE;
 #else
     return impl_->socket && impl_->socket->is_open();
 #endif
 }
-
-protocol::v1::Envelope make_envelope()
-{
+protocol::v1::Envelope make_envelope() {
     static const std::string source = platform::make_process_instance_id();
     static std::atomic<std::uint64_t> sequence{1};
     auto envelope = protocol::v1::Envelope{};
@@ -226,5 +328,4 @@ protocol::v1::Envelope make_envelope()
     envelope.set_source_instance_id(source);
     return envelope;
 }
-
 } // namespace bakuon::ipc

@@ -1,33 +1,25 @@
 #include <bakuon/ipc/local_channel.hpp>
 #include <bakuon/platform/platform.hpp>
-
+#include <chrono>
 #include <iostream>
 #include <string>
 #include <string_view>
-
-int main(int argc, char** argv)
-{
+int main(int argc, char** argv) {
     std::string endpoint;
     std::string runtime_id;
     for (int index = 1; index + 1 < argc; index += 2) {
         const std::string_view option{argv[index]};
-        if (option == "--endpoint")
-            endpoint = argv[index + 1];
-        else if (option == "--runtime-id")
-            runtime_id = argv[index + 1];
-        else
-            return 2;
+        if (option == "--endpoint") endpoint = argv[index + 1];
+        else if (option == "--runtime-id") runtime_id = argv[index + 1];
+        else return 2;
     }
-    if (endpoint.empty() || runtime_id.empty())
-        return 2;
-
+    if (endpoint.empty() || runtime_id.empty()) return 2;
     bakuon::ipc::LocalChannel channel;
-    auto status = channel.connect(endpoint);
+    auto status = channel.connect(endpoint, std::chrono::seconds{5});
     if (!status) {
         std::cerr << status.message << '\n';
         return 3;
     }
-
     auto hello = bakuon::ipc::make_envelope();
     hello.set_runtime_instance_id(runtime_id);
     auto* handshake = hello.mutable_handshake();
@@ -39,39 +31,28 @@ int main(int argc, char** argv)
     handshake->set_role("echo-worker");
     handshake->add_capabilities("command.ping");
     handshake->add_capabilities("command.shutdown");
-
     status = channel.send(hello);
-    if (!status)
-        return 4;
-
+    if (!status) return 4;
     bakuon::protocol::v1::Envelope acknowledgement;
-    status = channel.receive(acknowledgement);
+    status = channel.receive(acknowledgement, bakuon::ipc::kMaxMessageBytes,
+                             std::chrono::seconds{5});
     if (!status || !acknowledgement.has_handshake()
         || acknowledgement.protocol_major() != bakuon::ipc::kProtocolMajor
         || acknowledgement.runtime_instance_id() != runtime_id
         || acknowledgement.target_instance_id() != hello.source_instance_id()
-        || acknowledgement.handshake().role() != "supervisor") {
-        return 5;
-    }
-
+        || acknowledgement.handshake().role() != "supervisor") return 5;
     for (;;) {
         bakuon::protocol::v1::Envelope request;
         status = channel.receive(request);
-        if (!status)
-            return 6;
-        if (!request.has_command())
-            continue;
+        if (!status) return 6;
+        if (!request.has_command()) continue;
         if (request.runtime_instance_id() != runtime_id
-            || request.target_instance_id() != hello.source_instance_id()) {
-            return 7;
-        }
-
+            || request.target_instance_id() != hello.source_instance_id()) return 7;
         auto response = bakuon::ipc::make_envelope();
         response.set_runtime_instance_id(runtime_id);
         response.set_target_instance_id(request.source_instance_id());
         response.set_correlation_id(request.message_id());
         auto* body = response.mutable_response();
-
         const auto kind = request.command().kind();
         if (kind == bakuon::protocol::v1::Command::PING
             || request.command().name() == "ping") {
@@ -85,9 +66,7 @@ int main(int argc, char** argv)
             body->set_code(bakuon::protocol::v1::Response::UNSUPPORTED);
             body->set_message("unsupported command");
         }
-
         status = channel.send(response);
-        if (!status)
-            return 8;
+        if (!status) return 8;
     }
 }

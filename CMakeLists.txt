@@ -113,6 +113,18 @@ if(BAKUON_BUILD_TESTS)
         PRIVATE bakuon::core bakuon::protocol bakuon::ipc bakuon::platform bakuon::warnings
     )
     add_test(NAME bakuon.unit COMMAND bakuon-tests)
+
+    add_executable(bakuon-control-integration tests/integration/test_control_runtime.cpp)
+    target_link_libraries(
+        bakuon-control-integration
+        PRIVATE bakuon::supervisor bakuon::ipc bakuon::platform bakuon::warnings
+    )
+    add_dependencies(bakuon-control-integration bakuon_worker)
+    add_test(
+        NAME bakuon.control.integration
+        COMMAND bakuon-control-integration $<TARGET_FILE:bakuon_worker>
+    )
+    set_tests_properties(bakuon.control.integration PROPERTIES TIMEOUT 30)
 endif()
 
 install(TARGETS bakuon_core bakuon_platform bakuon-cli)
