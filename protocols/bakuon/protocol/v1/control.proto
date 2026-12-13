@@ -1,0 +1,58 @@
+syntax = "proto3";
+
+package bakuon.protocol.v1;
+
+option optimize_for = SPEED;
+
+message Envelope {
+  uint32 protocol_major = 1;
+  uint32 protocol_minor = 2;
+  uint64 message_id = 3;
+  uint64 correlation_id = 4;
+  string runtime_instance_id = 5;
+  string source_instance_id = 6;
+  string target_instance_id = 7;
+  oneof body {
+    Handshake handshake = 20;
+    Command command = 21;
+    Response response = 22;
+    Event event = 23;
+    Heartbeat heartbeat = 24;
+  }
+}
+
+message Handshake {
+  uint32 min_protocol_major = 1;
+  uint32 max_protocol_major = 2;
+  uint32 min_protocol_minor = 3;
+  uint32 max_protocol_minor = 4;
+  string runtime_version    = 5;
+  string role = 6;
+  repeated string capabilities = 7;
+}
+
+message Command {
+    enum Kind { UNSPECIFIED = 0; PING = 1; STATUS = 2; SHUTDOWN = 3; ECHO = 4; }
+    string name   = 1;
+    Kind kind     = 2;
+    bytes payload = 3;
+}
+
+message Response
+{
+    enum Code { OK = 0; INVALID_ARGUMENT = 1; UNSUPPORTED = 2; INTERNAL = 3; }
+    Code   code    = 1;
+    string message = 2;
+    bytes  payload = 3;
+}
+
+message Event {
+    enum Kind { UNSPECIFIED = 0; WORKER_READY = 1; WORKER_EXITED = 2; WORKER_HEALTH = 3; }
+    string name   = 1;
+    bytes payload = 2;
+}
+
+message Heartbeat {
+    uint64 monotonic_time_ns = 1;
+    uint32 process_state     = 2; 
+}

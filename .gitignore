@@ -1,0 +1,8 @@
+/build/
+/.cache/
+/.idea/
+/.vscode/
+/.backup/
+*.user
+*.suo
+.DS_Store

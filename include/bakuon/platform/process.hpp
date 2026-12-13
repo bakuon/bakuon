@@ -1,0 +1,40 @@
+#pragma once
+#include <bakuon/core/result.hpp>
+
+#include <memory>
+#include <string>
+#include <vector>
+
+namespace bakuon::platform {
+
+struct ProcessSpec
+{
+    std::string              executable;
+    std::vector<std::string> arguments;
+    std::string              workspace;
+};
+
+class Process final
+{
+public:
+    Process() noexcept;
+    ~Process();
+
+    Process(const Process&)            = delete;
+    Process& operator=(const Process&) = delete;
+    Process(Process&&) noexcept;
+    Process& operator=(Process&&) noexcept;
+
+    [[nodiscard]] static core::Status launch(const ProcessSpec&, Process& out);
+    [[nodiscard]] bool                running() const noexcept;
+    [[nodiscard]] core::Status        terminate(int exit_code = 1) noexcept;
+    [[nodiscard]] core::Status        wait(int timeout_ms, int& exit_code) noexcept;
+    [[nodiscard]] bool                valid() const noexcept;
+    [[nodiscard]] unsigned long       pid() const noexcept;
+
+private:
+    struct Impl;
+    std::unique_ptr<Impl> impl_;
+};
+
+} // namespace bakuon::platform
