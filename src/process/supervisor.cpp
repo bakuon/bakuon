@@ -149,7 +149,8 @@ void Supervisor::heartbeat_loop(std::stop_token stop_token)
                 || response.runtime_instance_id() != runtime_id_
                 || response.source_instance_id() != session.info.id
                 || response.heartbeat().monotonic_time_ns()
-                    != request.heartbeat().monotonic_time_ns()) {
+                    != request.heartbeat().monotonic_time_ns()
+                || response.heartbeat().process_state() != 1) {
                 workers_[index].ready = false;
                 session.info.ready = false;
                 (void)session.process.terminate();
