@@ -1,5 +1,8 @@
 # ADR 0004: Local Control Transport
 
+- Status: Proposed
+- Date: 2026-12-14
+- 
 - Status: Accepted for initial vertical slice
 - Protobuf is the schema and serialization format.
 - Windows uses named pipes; Linux/macOS use Unix domain stream sockets.
