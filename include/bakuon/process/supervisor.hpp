@@ -1,11 +1,15 @@
 #pragma once
 
 #include <bakuon/core/result.hpp>
-#include <bakuon/ipc/local_channel.hpp>
-#include <bakuon/platform/process.hpp>
 
+#include <chrono>
 #include <cstddef>
+#include <cstdint>
+#include <memory>
+#include <mutex>
 #include <string>
+#include <string_view>
+#include <thread>
 #include <vector>
 
 namespace bakuon::supervisor {
@@ -16,6 +20,8 @@ struct WorkerInfo
     std::string role;
     std::string endpoint;
     unsigned long pid{};
+    std::uint64_t heartbeat_count{};
+    std::uint64_t last_heartbeat_ns{};
     bool ready{};
 };
 
@@ -30,17 +36,24 @@ public:
     Supervisor(Supervisor&&) = delete;
     Supervisor& operator=(Supervisor&&) = delete;
 
-    [[nodiscard]] core::Status start(const std::string& worker_executable);
+    [[nodiscard]] core::Status start(std::string_view worker_executable,
+                                     std::size_t worker_count = 1);
     [[nodiscard]] core::Status stop();
-    [[nodiscard]] const std::vector<WorkerInfo>& workers() const noexcept { return workers_; }
+    [[nodiscard]] std::vector<WorkerInfo> workers() const;
     [[nodiscard]] core::Status ping(std::size_t index);
 
 private:
+    struct WorkerSession;
+
+    void heartbeat_loop(std::stop_token stop_token);
+
+    static constexpr std::chrono::milliseconds kHeartbeatInterval{500};
+    static constexpr std::chrono::milliseconds kHeartbeatTimeout{1000};
+
     std::string runtime_id_;
-    std::string endpoint_;
-    platform::Process worker_;
-    ipc::LocalChannel server_;
-    ipc::LocalChannel client_;
+    mutable std::mutex mutex_;
+    std::jthread heartbeat_thread_;
+    std::vector<std::unique_ptr<WorkerSession>> sessions_;
     std::vector<WorkerInfo> workers_;
 };
 
