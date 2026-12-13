@@ -24,6 +24,27 @@ namespace bakuon::ipc {
 core::Status encode_frame(const protocol::v1::Envelope&, std::string&);
 std::uint32_t decode_frame_size(const unsigned char*);
 namespace {
+using IpcDeadline = std::chrono::steady_clock::time_point;
+
+[[nodiscard]] IpcDeadline make_deadline(std::chrono::milliseconds timeout) noexcept
+{
+    if (timeout == std::chrono::milliseconds::max())
+        return IpcDeadline::max();
+    return std::chrono::steady_clock::now() + timeout;
+}
+
+[[nodiscard]] std::chrono::milliseconds remaining_until(IpcDeadline deadline) noexcept
+{
+    if (deadline == IpcDeadline::max())
+        return std::chrono::milliseconds::max();
+    const auto now = std::chrono::steady_clock::now();
+    if (now >= deadline)
+        return std::chrono::milliseconds{0};
+    const auto remaining =
+        std::chrono::duration_cast<std::chrono::milliseconds>(deadline - now);
+    return remaining.count() == 0 ? std::chrono::milliseconds{1} : remaining;
+}
+
 #if defined(_WIN32)
 struct EventHandle final {
     HANDLE value{CreateEventA(nullptr, TRUE, FALSE, nullptr)};
@@ -50,7 +71,7 @@ struct EventHandle final {
     return core::Status::ok();
 }
 [[nodiscard]] core::Status transfer_exact(HANDLE handle, char* data, std::size_t size,
-                                           bool writing, std::chrono::milliseconds timeout) {
+                                           bool writing, IpcDeadline deadline) {
     std::size_t offset{};
     while (offset < size) {
         EventHandle event;
@@ -71,7 +92,7 @@ struct EventHandle final {
             if (error != ERROR_IO_PENDING)
                 return core::Status::error(core::ErrorCode::Io,
                     writing ? "named pipe write failed" : "named pipe read failed", error);
-            auto status = wait_overlapped(handle, operation, timeout);
+            auto status = wait_overlapped(handle, operation, remaining_until(deadline));
             if (!status) return status;
             if (!GetOverlappedResult(handle, &operation, &transferred, FALSE))
                 return core::Status::error(core::ErrorCode::Io,
@@ -115,7 +136,7 @@ struct EventHandle final {
     }
 }
 [[nodiscard]] core::Status transfer_exact(int descriptor, char* data, std::size_t size,
-                                           bool writing, std::chrono::milliseconds timeout) {
+                                           bool writing, IpcDeadline deadline) {
     std::size_t offset{};
     while (offset < size) {
         const auto transferred = writing
@@ -129,7 +150,7 @@ struct EventHandle final {
             return core::Status::error(core::ErrorCode::Io, "IPC peer closed the connection");
         if (errno == EINTR) continue;
         if (errno == EAGAIN || errno == EWOULDBLOCK) {
-            auto status = wait_descriptor(descriptor, writing ? POLLOUT : POLLIN, timeout);
+            auto status = wait_descriptor(descriptor, writing ? POLLOUT : POLLIN, remaining_until(deadline));
             if (!status) return status;
             continue;
         }
@@ -263,6 +284,7 @@ core::Status LocalChannel::accept(LocalChannel& client, std::chrono::millisecond
     }
     client.impl_->handle = std::exchange(impl_->pending, INVALID_HANDLE_VALUE);
 #else
+    const auto deadline = make_deadline(timeout);
     client.impl_->socket =
         std::make_unique<boost::asio::local::stream_protocol::socket>(client.impl_->io);
     for (;;) {
@@ -271,7 +293,7 @@ core::Status LocalChannel::accept(LocalChannel& client, std::chrono::millisecond
         if (!error) break;
         if (error != boost::asio::error::would_block && error != boost::asio::error::try_again)
             return core::Status::error(core::ErrorCode::Io, error.message(), error.value());
-        auto status = wait_descriptor(impl_->acceptor->native_handle(), POLLIN, timeout);
+        auto status = wait_descriptor(impl_->acceptor->native_handle(), POLLIN, remaining_until(deadline));
         if (!status) return status;
     }
     boost::system::error_code error;
@@ -294,22 +316,23 @@ core::Status LocalChannel::send(const protocol::v1::Envelope& message,
     auto status = encode_frame(message, frame);
     if (!status) return status;
 #if defined(_WIN32)
-    return transfer_exact(impl_->handle, frame.data(), frame.size(), true, timeout);
+    return transfer_exact(impl_->handle, frame.data(), frame.size(), true, make_deadline(timeout));
 #else
-    return transfer_exact(impl_->socket->native_handle(), frame.data(), frame.size(), true, timeout);
+    return transfer_exact(impl_->socket->native_handle(), frame.data(), frame.size(), true, make_deadline(timeout));
 #endif
 }
 core::Status LocalChannel::receive(protocol::v1::Envelope& message, std::uint32_t max_bytes,
                                    std::chrono::milliseconds timeout) {
     if (!valid())
         return core::Status::error(core::ErrorCode::NotFound, "channel is not connected");
+    const auto deadline = make_deadline(timeout);
     unsigned char header[4]{};
 #if defined(_WIN32)
     auto status = transfer_exact(impl_->handle, reinterpret_cast<char*>(header), sizeof(header),
-                                 false, timeout);
+                                 false, deadline);
 #else
     auto status = transfer_exact(impl_->socket->native_handle(), reinterpret_cast<char*>(header),
-                                 sizeof(header), false, timeout);
+                                 sizeof(header), false, deadline);
 #endif
     if (!status) return status;
     const auto size = decode_frame_size(header);
@@ -317,7 +340,7 @@ core::Status LocalChannel::receive(protocol::v1::Envelope& message, std::uint32_
         return core::Status::error(core::ErrorCode::Protocol, "invalid frame length");
     std::string payload(size, '\0');
 #if defined(_WIN32)
-    status = transfer_exact(impl_->handle, payload.data(), payload.size(), false, timeout);
+    status = transfer_exact(impl_->handle, payload.data(), payload.size(), false, deadline);
 #else
     status = transfer_exact(impl_->socket->native_handle(), payload.data(), payload.size(), false,
                             timeout);
