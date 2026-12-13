@@ -154,6 +154,8 @@ void Supervisor::heartbeat_loop(std::stop_token stop_token)
                 workers_[index].ready = false;
                 session.info.ready = false;
                 (void)session.process.terminate();
+                int exit_code{};
+                (void)session.process.wait(kForcedShutdownMs, exit_code);
                 continue;
             }
 
