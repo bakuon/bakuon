@@ -14,6 +14,11 @@
 #    include <poll.h>
 #    include <sys/socket.h>
 #    include <unistd.h>
+#    if defined(MSG_NOSIGNAL)
+constexpr int kBakuonSendFlags = MSG_NOSIGNAL;
+#    else
+constexpr int kBakuonSendFlags = 0;
+#    endif
 #endif
 namespace bakuon::ipc {
 core::Status encode_frame(const protocol::v1::Envelope&, std::string&);
@@ -114,7 +119,7 @@ struct EventHandle final {
     std::size_t offset{};
     while (offset < size) {
         const auto transferred = writing
-            ? ::send(descriptor, data + offset, size - offset, MSG_NOSIGNAL)
+            ? ::send(descriptor, data + offset, size - offset, kBakuonSendFlags)
             : ::recv(descriptor, data + offset, size - offset, 0);
         if (transferred > 0) {
             offset += static_cast<std::size_t>(transferred);
@@ -183,6 +188,12 @@ core::Status LocalChannel::connect(std::string_view endpoint, std::chrono::milli
     boost::system::error_code error;
     impl_->socket->open(boost::asio::local::stream_protocol(), error);
     if (error) return core::Status::error(core::ErrorCode::Io, error.message(), error.value());
+#    if defined(SO_NOSIGPIPE)
+    const int no_sigpipe = 1;
+    if (::setsockopt(impl_->socket->native_handle(), SOL_SOCKET, SO_NOSIGPIPE, &no_sigpipe,
+                     sizeof(no_sigpipe)) != 0)
+        return core::Status::error(core::ErrorCode::Io, "setsockopt(SO_NOSIGPIPE) failed", errno);
+#    endif
     impl_->socket->non_blocking(true, error);
     if (error) return core::Status::error(core::ErrorCode::Io, error.message(), error.value());
     const int result = ::connect(impl_->socket->native_handle(), target.data(),
@@ -266,6 +277,12 @@ core::Status LocalChannel::accept(LocalChannel& client, std::chrono::millisecond
     boost::system::error_code error;
     client.impl_->socket->non_blocking(true, error);
     if (error) return core::Status::error(core::ErrorCode::Io, error.message(), error.value());
+#    if defined(SO_NOSIGPIPE)
+    const int no_sigpipe = 1;
+    if (::setsockopt(client.impl_->socket->native_handle(), SOL_SOCKET, SO_NOSIGPIPE, &no_sigpipe,
+                     sizeof(no_sigpipe)) != 0)
+        return core::Status::error(core::ErrorCode::Io, "setsockopt(SO_NOSIGPIPE) failed", errno);
+#    endif
 #endif
     return core::Status::ok();
 }
