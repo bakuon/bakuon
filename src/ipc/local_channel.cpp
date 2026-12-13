@@ -343,7 +343,7 @@ core::Status LocalChannel::receive(protocol::v1::Envelope& message, std::uint32_
     status = transfer_exact(impl_->handle, payload.data(), payload.size(), false, deadline);
 #else
     status = transfer_exact(impl_->socket->native_handle(), payload.data(), payload.size(), false,
-                            timeout);
+                            deadline);
 #endif
     if (!status) return status;
     if (!message.ParseFromArray(payload.data(), static_cast<int>(payload.size())))
