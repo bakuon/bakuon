@@ -36,13 +36,12 @@ jobs:
         if: runner.os != 'Windows'
         run: >
           cmake -S . -B build/ci -G Ninja
-          -DCMAKE_TOOLCHAIN_FILE=build/conan/build/Debug/generators/conan_toolchain.cmake
           -DCMAKE_BUILD_TYPE=Debug
           ${{ matrix.compiler == 'clang' && '-DCMAKE_CXX_COMPILER=clang++' || '' }}
       - name: Configure (Windows)
         if: runner.os == 'Windows'
         run: >
-          cmake -S . -B build/ci -DCMAKE_TOOLCHAIN_FILE=build/conan/build/Debug/generators/conan_toolchain.cmake
+          cmake -S . -B build/ci
           -DCMAKE_BUILD_TYPE=Debug
       - name: Build
         run: cmake --build build/ci --config Debug --parallel
