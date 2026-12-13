@@ -3,9 +3,12 @@
 #include <bakuon/platform/shared_memory.hpp>
 #include <bakuon/process/supervisor.hpp>
 
+#include <charconv>
+#include <cstddef>
 #include <cstring>
 #include <iostream>
 #include <string_view>
+#include <system_error>
 
 namespace {
 
@@ -36,6 +39,54 @@ int shm()
     return 0;
 }
 
+int run_workers(int argc, char** argv)
+{
+    if (argc < 3 || argc > 4) {
+        std::cerr << "usage: bakuon run <worker-executable> [worker-count]\n";
+        return 2;
+    }
+
+    std::size_t worker_count{1};
+    if (argc == 4) {
+        const std::string_view value{argv[3]};
+        const auto result = std::from_chars(value.data(), value.data() + value.size(),
+                                            worker_count);
+        if (result.ec != std::errc{} || result.ptr != value.data() + value.size()
+            || worker_count == 0) {
+            std::cerr << "invalid worker count\n";
+            return 2;
+        }
+    }
+
+    bakuon::supervisor::Supervisor supervisor;
+    auto status = supervisor.start(argv[2], worker_count);
+    if (!status) {
+        std::cerr << "start failed: " << status.message << " (" << status.native_code << ")\n";
+        return 1;
+    }
+
+    for (const auto& worker : supervisor.workers()) {
+        std::cout << "worker ready pid=" << worker.pid << " id=" << worker.id << '\n';
+    }
+    for (std::size_t index = 0; index < worker_count; ++index) {
+        status = supervisor.ping(index);
+        if (!status) {
+            std::cerr << "ping failed: " << status.message << '\n';
+            (void)supervisor.stop();
+            return 1;
+        }
+        std::cout << "worker[" << index << "]: pong\n";
+    }
+
+    status = supervisor.stop();
+    if (!status) {
+        std::cerr << "stop failed: " << status.message << '\n';
+        return 1;
+    }
+    std::cout << "runtime stopped\n";
+    return 0;
+}
+
 } // namespace
 
 int main(int argc, char** argv)
@@ -49,36 +100,9 @@ int main(int argc, char** argv)
         std::cout << bakuon::core::version() << '\n';
         return 0;
     }
+    if (command == "run")
+        return run_workers(argc, argv);
 
-    // supervisor
-    if (std::string(argv[1]) == "run") {
-        if (argc < 3) {
-            std::cerr << "usage: bakuon run <worker-executable>\n";
-            return 2;
-        }
-        bakuon::supervisor::Supervisor s;
-        auto                           st = s.start(argv[2]);
-        if (!st) {
-            std::cerr << "start failed: " << st.message << " (" << st.native_code << ")\n";
-            return 1;
-        }
-        std::cout << "worker ready pid=" << s.workers().front().pid << "\n";
-        st = s.ping(0);
-        if (!st) {
-            std::cerr << st.message << "\n";
-            (void) s.stop();
-            return 1;
-        }
-        std::cout << "ping: pong\n";
-        st = s.stop();
-        if (!st) {
-            std::cerr << "stop: " << st.message << "\n";
-            return 1;
-        }
-        std::cout << "runtime stopped\n";
-        return 0;
-    }
-
-    std::cerr << "Usage: bakuon [info|shm|version|run <worker-executable>]\n";
+    std::cerr << "Usage: bakuon [info|shm|version|run <worker-executable> [worker-count]]\n";
     return 2;
 }
