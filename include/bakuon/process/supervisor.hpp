@@ -4,6 +4,7 @@
 #include <bakuon/ipc/local_channel.hpp>
 #include <bakuon/platform/process.hpp>
 
+#include <cstddef>
 #include <string>
 #include <vector>
 
@@ -11,23 +12,35 @@ namespace bakuon::supervisor {
 
 struct WorkerInfo
 {
-    std::string   id, role, endpoint;
+    std::string id;
+    std::string role;
+    std::string endpoint;
     unsigned long pid{};
-    bool          ready{};
+    bool ready{};
 };
 
 class Supervisor final
 {
 public:
-    [[nodiscard]] core::Status                   start(const std::string& worker_executable);
-    [[nodiscard]] core::Status                   stop();
+    Supervisor() = default;
+    ~Supervisor();
+
+    Supervisor(const Supervisor&) = delete;
+    Supervisor& operator=(const Supervisor&) = delete;
+    Supervisor(Supervisor&&) = delete;
+    Supervisor& operator=(Supervisor&&) = delete;
+
+    [[nodiscard]] core::Status start(const std::string& worker_executable);
+    [[nodiscard]] core::Status stop();
     [[nodiscard]] const std::vector<WorkerInfo>& workers() const noexcept { return workers_; }
-    [[nodiscard]] core::Status                   ping(std::size_t index);
+    [[nodiscard]] core::Status ping(std::size_t index);
 
 private:
-    std::string             runtime_id_, endpoint_;
-    platform::Process       worker_;
-    ipc::LocalChannel       server_, client_;
+    std::string runtime_id_;
+    std::string endpoint_;
+    platform::Process worker_;
+    ipc::LocalChannel server_;
+    ipc::LocalChannel client_;
     std::vector<WorkerInfo> workers_;
 };
 

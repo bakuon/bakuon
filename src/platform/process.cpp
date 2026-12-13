@@ -1,6 +1,7 @@
 #include <bakuon/platform/process.hpp>
 
 #include <utility>
+#include <vector>
 
 #if defined(_WIN32)
 #    define NOMINMAX
@@ -16,158 +17,153 @@
 
 extern char** environ;
 #endif
+
 namespace bakuon::platform {
 
 struct Process::Impl
 {
 #if defined(_WIN32)
-    HANDLE process{}; // void*
-    HANDLE thread{};  // void*
-    HANDLE job{};     // void*
-    DWORD  pid{};     // std::uint64_t
-    bool   reaped{};  // finished
-    int    code{};
+    HANDLE process{};
+    HANDLE thread{};
+    HANDLE job{};
+    DWORD pid{};
+    bool reaped{};
+    int code{};
+
+    ~Impl()
+    {
+        if (thread)
+            CloseHandle(thread);
+        if (process)
+            CloseHandle(process);
+        if (job)
+            CloseHandle(job);
+    }
 #else
     pid_t pid{-1};
-    bool  reaped{}; // finished
-    int   code{};
+    bool reaped{};
+    int code{};
 #endif
 };
 
 Process::Process() noexcept = default;
-
-Process::~Process()
-{
-    if (!impl_)
-        return;
-#if defined(_WIN32)
-    if (impl_->thread)
-        CloseHandle(impl_->thread);
-    if (impl_->process)
-        CloseHandle(impl_->process);
-#endif
-}
-
-Process::Process(Process&&) noexcept            = default;
+Process::~Process() = default;
+Process::Process(Process&&) noexcept = default;
 Process& Process::operator=(Process&&) noexcept = default;
 
-core::Status Process::launch(const ProcessSpec& s, Process& out)
+core::Status Process::launch(const ProcessSpec& spec, Process& out)
 {
-    if (s.executable.empty())
+    if (spec.executable.empty())
         return core::Status::error(core::ErrorCode::InvalidArgument, "empty executable");
-    Process p;
-    p.impl_ = std::make_unique<Impl>();
+
+    Process process;
+    process.impl_ = std::make_unique<Impl>();
+
 #if defined(_WIN32)
-    /// TODO: use wstring, CreateProcessW, CREATE_UNICODE_ENVIRONMENT | CREATE_SUSPENDED
-    // const auto   exe     = core::utf8_to_wide(s.executable);
-    // std::wstring command = core::quote_argument(exe);
-    // for (const auto& arg : s.arguments) {
-    //     command.push_back(L' ');
-    //     command += core::quote_argument(core::utf8_to_wide(arg));
-    // }
-    std::string command = "\"" + s.executable + "\"";
-    for (const auto& a : s.arguments) {
+    std::string command = "\"" + spec.executable + "\"";
+    for (const auto& argument : spec.arguments) {
         command += " \"";
-        for (char c : a) {
-            if (c == '"')
+        for (const char character : argument) {
+            if (character == '"')
                 command += "\\\"";
             else
-                command += c;
+                command += character;
         }
         command += "\"";
     }
 
-    STARTUPINFOA si{};
-    si.cb = sizeof(si);
-    PROCESS_INFORMATION pi{};
-    std::vector<char>   mutable_cmd(command.begin(), command.end());
-    mutable_cmd.push_back('\0');
-    const BOOL ok = CreateProcessA(s.executable.c_str(),
-                                   mutable_cmd.data(),
-                                   nullptr,
-                                   nullptr,
-                                   FALSE,
-                                   CREATE_NO_WINDOW,
-                                   nullptr,
-                                   s.workspace.empty() ? nullptr : s.workspace.c_str(),
-                                   &si,
-                                   &pi);
-    if (!ok)
+    STARTUPINFOA startup{};
+    startup.cb = sizeof(startup);
+    PROCESS_INFORMATION info{};
+    std::vector<char> mutable_command(command.begin(), command.end());
+    mutable_command.push_back('\0');
+
+    const BOOL created = CreateProcessA(
+        spec.executable.c_str(), mutable_command.data(), nullptr, nullptr, FALSE,
+        CREATE_NO_WINDOW | CREATE_SUSPENDED, nullptr,
+        spec.workspace.empty() ? nullptr : spec.workspace.c_str(), &startup, &info);
+    if (!created)
         return core::Status::error(core::ErrorCode::ProcessLaunch,
-                                   "CreateProcess failed",
-                                   GetLastError());
+                                   "CreateProcess failed", GetLastError());
 
     HANDLE job = CreateJobObjectA(nullptr, nullptr);
     if (!job) {
-        TerminateProcess(pi.hProcess, 1);
-        CloseHandle(pi.hThread);
-        CloseHandle(pi.hProcess);
+        const auto error = GetLastError();
+        TerminateProcess(info.hProcess, 1);
+        CloseHandle(info.hThread);
+        CloseHandle(info.hProcess);
         return core::Status::error(core::ErrorCode::ProcessLaunch,
-                                   "CreateJobObject failed",
-                                   GetLastError());
+                                   "CreateJobObject failed", error);
     }
 
     JOBOBJECT_EXTENDED_LIMIT_INFORMATION limits{};
     limits.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
     if (!SetInformationJobObject(job, JobObjectExtendedLimitInformation, &limits, sizeof(limits))
-        || !AssignProcessToJobObject(job, pi.hProcess)) {
-        auto err = GetLastError();
-        TerminateProcess(pi.hProcess, 1);
+        || !AssignProcessToJobObject(job, info.hProcess)) {
+        const auto error = GetLastError();
+        TerminateProcess(info.hProcess, 1);
         CloseHandle(job);
-        CloseHandle(pi.hThread);
-        CloseHandle(pi.hProcess);
+        CloseHandle(info.hThread);
+        CloseHandle(info.hProcess);
         return core::Status::error(core::ErrorCode::ProcessLaunch,
-                                   "AssignProcessToJobObject failed",
-                                   err);
-    }
-    if (ResumeThread(pi.hThread) == static_cast<DWORD>(-1)) {
-        auto err = GetLastError();
-        TerminateProcess(pi.hProcess, 1);
-        CloseHandle(job);
-        CloseHandle(pi.hThread);
-        CloseHandle(pi.hProcess);
-        return core::Status::error(core::ErrorCode::ProcessLaunch, "ResumeThread failed", err);
+                                   "AssignProcessToJobObject failed", error);
     }
 
-    p.impl_->process = pi.hProcess;
-    p.impl_->thread  = pi.hThread;
-    p.impl_->job     = job;
-    p.impl_->pid     = pi.dwProcessId;
+    if (ResumeThread(info.hThread) == static_cast<DWORD>(-1)) {
+        const auto error = GetLastError();
+        TerminateJobObject(job, 1);
+        CloseHandle(job);
+        CloseHandle(info.hThread);
+        CloseHandle(info.hProcess);
+        return core::Status::error(core::ErrorCode::ProcessLaunch, "ResumeThread failed", error);
+    }
+
+    process.impl_->process = info.hProcess;
+    process.impl_->thread = info.hThread;
+    process.impl_->job = job;
+    process.impl_->pid = info.dwProcessId;
 #else
-    std::vector<char*> argv;
-    argv.push_back(const_cast<char*>(s.executable.c_str()));
-    for (const auto& a : s.arguments)
-        argv.push_back(const_cast<char*>(a.c_str()));
-    argv.push_back(nullptr);
+    if (!spec.workspace.empty())
+        return core::Status::error(core::ErrorCode::Unsupported,
+                                   "working directory is not supported by this process backend");
 
-    posix_spawnattr_t attr;
-    if (posix_spawnattr_init(&attr) != 0)
-        throw std::runtime_error("posix_spawnattr_init failed");
-    int attr_error = posix_spawnattr_setpgroup(&attr, 0);
-    if (attr_error == 0)
-        attr_error = posix_spawnattr_setflags(&attr, POSIX_SPAWN_SETPGROUP);
-    if (attr_error != 0) {
-        posix_spawnattr_destroy(&attr);
+    std::vector<char*> arguments;
+    arguments.reserve(spec.arguments.size() + 2);
+    arguments.push_back(const_cast<char*>(spec.executable.c_str()));
+    for (const auto& argument : spec.arguments)
+        arguments.push_back(const_cast<char*>(argument.c_str()));
+    arguments.push_back(nullptr);
+
+    posix_spawnattr_t attributes;
+    const int init_error = posix_spawnattr_init(&attributes);
+    if (init_error != 0)
         return core::Status::error(core::ErrorCode::ProcessLaunch,
-                                   "posix_spawn attributes failed",
-                                   attr_error);
+                                   "posix_spawnattr_init failed", init_error);
+
+    int attribute_error = posix_spawnattr_setpgroup(&attributes, 0);
+    if (attribute_error == 0)
+        attribute_error = posix_spawnattr_setflags(&attributes, POSIX_SPAWN_SETPGROUP);
+
+    pid_t child{-1};
+    int spawn_error = attribute_error;
+    if (spawn_error == 0) {
+        spawn_error = posix_spawn(&child, spec.executable.c_str(), nullptr, &attributes,
+                                  arguments.data(), environ);
     }
+    const int destroy_error = posix_spawnattr_destroy(&attributes);
 
-    pid_t     child{-1};
-    const int spawn_error
-        = posix_spawn(&child, s.executable.c_str(), nullptr, nullptr, argv.data(), environ);
-    const int destroy_error = posix_spawnattr_destroy(&attr);
-    if (spawn_error == 0 && destroy_error != 0)
-        return core::Status::error(core::ErrorCode::ProcessLaunch,
-                                   "posix_spawnattr_destroy failed",
-                                   destroy_error);
     if (spawn_error != 0)
         return core::Status::error(core::ErrorCode::ProcessLaunch,
-                                   "posix_spawn failed",
-                                   spawn_error);
-    p.impl_->pid = child;
+                                   "posix_spawn failed", spawn_error);
+    if (destroy_error != 0) {
+        (void)::kill(-child, SIGTERM);
+        return core::Status::error(core::ErrorCode::ProcessLaunch,
+                                   "posix_spawnattr_destroy failed", destroy_error);
+    }
+    process.impl_->pid = child;
 #endif
-    out = std::move(p);
+
+    out = std::move(process);
     return core::Status::ok();
 }
 
@@ -183,41 +179,41 @@ bool Process::running() const noexcept
         DWORD code{};
         if (GetExitCodeProcess(impl_->process, &code)) {
             impl_->reaped = true;
-            impl_->code   = static_cast<int>(code);
+            impl_->code = static_cast<int>(code);
         }
         return false;
     }
     return false;
 #else
-    int         st{};
-    const pid_t r = waitpid(impl_->pid, &st, WNOHANG);
-    if (r == 0)
+    int status{};
+    const pid_t result = waitpid(impl_->pid, &status, WNOHANG);
+    if (result == 0)
         return true;
-
-    if (r == impl_->pid) {
+    if (result == impl_->pid) {
         impl_->reaped = true;
-        impl_->code = WIFEXITED(st) ? WEXITSTATUS(st) : 128 + (WIFSIGNALED(st) ? WTERMSIG(st) : 0);
+        impl_->code = WIFEXITED(status) ? WEXITSTATUS(status)
+                                        : 128 + (WIFSIGNALED(status) ? WTERMSIG(status) : 0);
         return false;
     }
-
-    if (r < 0 && errno == EINTR)
+    if (result < 0 && errno == EINTR)
         return true;
     impl_->reaped = true;
-    impl_->code   = -1;
+    impl_->code = -1;
     return false;
 #endif
 }
 
-core::Status Process::terminate(int code) noexcept
+core::Status Process::terminate(int exit_code) noexcept
 {
     if (!running())
-        return core::Status::error(core::ErrorCode::NotFound, "process not launched");
+        return core::Status::error(core::ErrorCode::NotFound, "process not running");
 #if defined(_WIN32)
-    if (!TerminateProcess(impl_->process, static_cast<UINT>(code)))
-        return core::Status::error(core::ErrorCode::Io, "TerminateProcess failed", GetLastError());
+    if (!TerminateJobObject(impl_->job, static_cast<UINT>(exit_code)))
+        return core::Status::error(core::ErrorCode::Io,
+                                   "TerminateJobObject failed", GetLastError());
 #else
-    if (::kill(impl_->pid, SIGTERM) != 0 && errno != ESRCH)
-        return core::Status::error(core::ErrorCode::Io, "kill failed", errno);
+    if (::kill(-impl_->pid, SIGTERM) != 0 && errno != ESRCH)
+        return core::Status::error(core::ErrorCode::Io, "kill process group failed", errno);
 #endif
     return core::Status::ok();
 }
@@ -227,14 +223,20 @@ core::Status Process::wait(int timeout_ms, int& exit_code) noexcept
     if (!impl_ || !valid())
         return core::Status::error(core::ErrorCode::NotFound, "process not launched");
 #if defined(_WIN32)
-    DWORD r = WaitForSingleObject(impl_->process,
-                                  timeout_ms < 0 ? INFINITE : static_cast<DWORD>(timeout_ms));
-    if (r == WAIT_TIMEOUT)
+    const DWORD result = WaitForSingleObject(
+        impl_->process, timeout_ms < 0 ? INFINITE : static_cast<DWORD>(timeout_ms));
+    if (result == WAIT_TIMEOUT)
         return core::Status::error(core::ErrorCode::Timeout, "wait timed out");
-    DWORD c{};
-    if (!GetExitCodeProcess(impl_->process, &c))
-        return core::Status::error(core::ErrorCode::Io, "GetExitCodeProcess failed", GetLastError());
-    exit_code = static_cast<int>(c);
+    if (result != WAIT_OBJECT_0)
+        return core::Status::error(core::ErrorCode::Io, "WaitForSingleObject failed",
+                                   GetLastError());
+    DWORD code{};
+    if (!GetExitCodeProcess(impl_->process, &code))
+        return core::Status::error(core::ErrorCode::Io, "GetExitCodeProcess failed",
+                                   GetLastError());
+    impl_->reaped = true;
+    impl_->code = static_cast<int>(code);
+    exit_code = impl_->code;
     return core::Status::ok();
 #else
     const auto start = std::chrono::steady_clock::now();
@@ -252,10 +254,12 @@ core::Status Process::wait(int timeout_ms, int& exit_code) noexcept
 
 bool Process::valid() const noexcept
 {
+    if (!impl_)
+        return false;
 #if defined(_WIN32)
     return impl_->process != nullptr;
 #else
-    return pid_ > 0;
+    return impl_->pid > 0;
 #endif
 }
 
@@ -264,7 +268,7 @@ unsigned long Process::pid() const noexcept
     if (!impl_)
         return 0;
 #if defined(_WIN32)
-    return impl_->pid;
+    return static_cast<unsigned long>(impl_->pid);
 #else
     return static_cast<unsigned long>(impl_->pid);
 #endif

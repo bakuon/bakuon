@@ -1,71 +1,93 @@
 #include <bakuon/ipc/local_channel.hpp>
-#include <bakuon/platform/clock.hpp>
 #include <bakuon/platform/platform.hpp>
 
 #include <iostream>
 #include <string>
+#include <string_view>
 
 int main(int argc, char** argv)
 {
-    std::string endpoint, runtime;
-    for (int i = 1; i + 1 < argc; i += 2) {
-        if (std::string(argv[i]) == "--endpoint")
-            endpoint = argv[i + 1];
-        else if (std::string(argv[i]) == "--runtime-id")
-            runtime = argv[i + 1];
+    std::string endpoint;
+    std::string runtime_id;
+    for (int index = 1; index + 1 < argc; index += 2) {
+        const std::string_view option{argv[index]};
+        if (option == "--endpoint")
+            endpoint = argv[index + 1];
+        else if (option == "--runtime-id")
+            runtime_id = argv[index + 1];
+        else
+            return 2;
     }
-    if (endpoint.empty())
+    if (endpoint.empty() || runtime_id.empty())
         return 2;
+
     bakuon::ipc::LocalChannel channel;
-    auto                      s = channel.connect(endpoint);
-    if (!s) {
-        std::cerr << s.message << '\n';
+    auto status = channel.connect(endpoint);
+    if (!status) {
+        std::cerr << status.message << '\n';
         return 3;
     }
 
-    bakuon::protocol::v1::Envelope hello;
-    hello.set_protocol_major(1);
-    hello.set_protocol_minor(0);
-    hello.set_runtime_instance_id(runtime);
-    hello.set_source_instance_id(bakuon::platform::make_process_instance_id());
-    auto* h = hello.mutable_handshake();
-    h->set_min_protocol_major(1);
-    h->set_max_protocol_major(1);
-    h->set_min_protocol_minor(0);
-    h->set_max_protocol_minor(0);
-    h->set_runtime_version("0.2.0");
-    h->set_role("echo-worker");
-    h->add_capabilities("command.ping");
-    if (!(s = channel.send(hello)))
+    auto hello = bakuon::ipc::make_envelope();
+    hello.set_runtime_instance_id(runtime_id);
+    auto* handshake = hello.mutable_handshake();
+    handshake->set_min_protocol_major(bakuon::ipc::kProtocolMajor);
+    handshake->set_max_protocol_major(bakuon::ipc::kProtocolMajor);
+    handshake->set_min_protocol_minor(bakuon::ipc::kProtocolMinor);
+    handshake->set_max_protocol_minor(bakuon::ipc::kProtocolMinor);
+    handshake->set_runtime_version("0.2.0");
+    handshake->set_role("echo-worker");
+    handshake->add_capabilities("command.ping");
+    handshake->add_capabilities("command.shutdown");
+
+    status = channel.send(hello);
+    if (!status)
         return 4;
 
-    bakuon::protocol::v1::Envelope ack;
-    if (!(s = channel.receive(ack)) || !ack.has_handshake())
+    bakuon::protocol::v1::Envelope acknowledgement;
+    status = channel.receive(acknowledgement);
+    if (!status || !acknowledgement.has_handshake()
+        || acknowledgement.protocol_major() != bakuon::ipc::kProtocolMajor
+        || acknowledgement.runtime_instance_id() != runtime_id
+        || acknowledgement.target_instance_id() != hello.source_instance_id()
+        || acknowledgement.handshake().role() != "supervisor") {
         return 5;
-
-    for (;;) {
-        bakuon::protocol::v1::Envelope req;
-        if (!(s = channel.receive(req)))
-            return 6;
-        if (!req.has_command())
-            continue;
-        bakuon::protocol::v1::Envelope resp;
-        resp.set_protocol_major(1);
-        resp.set_correlation_id(req.message_id());
-        auto* body = resp.mutable_response();
-        if (req.command().name() == "ping")
-            body->set_message("pong");
-        else if (req.command().name() == "shutdown") {
-            body->set_message("bye");
-            (void) channel.send(resp);
-            break;
-        } else {
-            body->set_code(bakuon::protocol::v1::Response::INVALID_ARGUMENT);
-            body->set_message("unknown command");
-        }
-        if (!(s = channel.send(resp)))
-            return 7;
     }
 
-    return 0;
+    for (;;) {
+        bakuon::protocol::v1::Envelope request;
+        status = channel.receive(request);
+        if (!status)
+            return 6;
+        if (!request.has_command())
+            continue;
+        if (request.runtime_instance_id() != runtime_id
+            || request.target_instance_id() != hello.source_instance_id()) {
+            return 7;
+        }
+
+        auto response = bakuon::ipc::make_envelope();
+        response.set_runtime_instance_id(runtime_id);
+        response.set_target_instance_id(request.source_instance_id());
+        response.set_correlation_id(request.message_id());
+        auto* body = response.mutable_response();
+
+        const auto kind = request.command().kind();
+        if (kind == bakuon::protocol::v1::Command::PING
+            || request.command().name() == "ping") {
+            body->set_message("pong");
+        } else if (kind == bakuon::protocol::v1::Command::SHUTDOWN
+                   || request.command().name() == "shutdown") {
+            body->set_message("bye");
+            status = channel.send(response);
+            return status ? 0 : 8;
+        } else {
+            body->set_code(bakuon::protocol::v1::Response::UNSUPPORTED);
+            body->set_message("unsupported command");
+        }
+
+        status = channel.send(response);
+        if (!status)
+            return 8;
+    }
 }
