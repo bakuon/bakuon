@@ -82,7 +82,7 @@ core::Status Supervisor::ping(std::size_t index) {
 core::Status Supervisor::stop() {
     if (!worker_.valid()) return core::Status::ok();
     auto command_status = core::Status::ok();
-    if (worker_.running() && client_.valid()) {
+    if (worker_.running() && client_.valid() && !workers_.empty()) {
         auto command = ipc::make_envelope();
         command.set_runtime_instance_id(runtime_id_);
         if (!workers_.empty()) command.set_target_instance_id(workers_.front().id);
