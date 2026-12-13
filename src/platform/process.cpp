@@ -156,7 +156,7 @@ core::Status Process::launch(const ProcessSpec& spec, Process& out)
         return core::Status::error(core::ErrorCode::ProcessLaunch,
                                    "posix_spawn failed", spawn_error);
     if (destroy_error != 0) {
-        (void)::kill(-child, SIGTERM);
+        (void)::kill(-child, SIGKILL);
         return core::Status::error(core::ErrorCode::ProcessLaunch,
                                    "posix_spawnattr_destroy failed", destroy_error);
     }
@@ -212,7 +212,7 @@ core::Status Process::terminate(int exit_code) noexcept
         return core::Status::error(core::ErrorCode::Io,
                                    "TerminateJobObject failed", GetLastError());
 #else
-    if (::kill(-impl_->pid, SIGTERM) != 0 && errno != ESRCH)
+    if (::kill(-impl_->pid, SIGKILL) != 0 && errno != ESRCH)
         return core::Status::error(core::ErrorCode::Io, "kill process group failed", errno);
 #endif
     return core::Status::ok();
