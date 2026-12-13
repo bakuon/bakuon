@@ -9,7 +9,7 @@
 
 int main(int argc, char** argv)
 {
-    if (argc < 3) {
+    if (argc < 3 || (argc - 1) % 2 != 0) {
         std::cerr << "usage: bakuon --worker <worker-executable> [--workers <count>]\n";
         return 2;
     }
