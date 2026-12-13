@@ -343,6 +343,32 @@ Windows 与 macOS 也必须提供可复制的配置、构建、测试指令。
 
 # Part E. 编码约定与公共 API 规范
 
+## E0： 编码风格
+
+- **语言标准与范式（定基调）**
+  - 标准版本：Modern C++20 / C++23、Idiomatic C++（地道 C++）。
+  - 内存与资源管理：RAII、Zero-cost abstractions（零开销抽象）、Value semantics（值语义）、Rule of Zero（零之法则）、Smart pointers only (no raw new/delete)、std::unique_ptr / std::shared_ptr。
+  - 数据视图与安全：std::span、std::string_view、std::optional、std::variant、std::expected（错误处理）。
+
+- **架构与接口隔离（防耦合、保整洁）**
+  - 边界隔离：PIMPL idiom（编译防火墙，隐藏第三方依赖）、ABI-stable interface（跨 DLL/动态库稳定接口）、Pure virtual interface（纯虚接口）
+  - 依赖与生命周期：Dependency Inversion（依赖倒置）、Deterministic destruction（确定性析构）、Const-correctness（常量正确性）、noexcept where applicable
+
+- **现代特性与元编程（提性能、减样板）**
+  - 模板约束：C++20 Concepts、requires clause（替代繁琐的 SFINAE / std::enable_if）
+  - 算法与范围：std::ranges、std::views、Algorithm-first (prefer STL algorithms over raw loops)
+  - 编译期计算：constexpr / consteval、Designated initializers（指定初始化器）
+
+- **代码风格与静态规范（强约束）**
+  - 行业标准：C++ Core Guidelines compliant（遵循 C++ 核心指南）、Google C++ Style Guide
+  - 警告与检查：Warning-free under -Wall -Wextra -Wpedantic（或 MSVC /W4）、clang-tidy clean
+  - 防呆设计：[[nodiscard]]、explicit constructors、enum class（强类型枚举）
+
+- **针对具体场景**
+  - 写跨模块 / 插件接口时：No STL types across DLL boundaries（不在动态库边界传递 STL 类型）、Opaque handle（不透明句柄）。
+  - 写并发 / 高性能组件时：Lock-free where appropriate、Cache-friendly data layout（数据导向设计）、std::jthread & std::stop_token。
+  - 重构旧代码时：Refactor legacy C-style code into type-safe C++20、Eliminate raw loops and manual memory management。
+
 ## E1. 命名与目录约定
 
 - Namespace：`runtime::core`、`runtime::ipc`、`runtime::memory`、`runtime::resource`、`runtime::rhi` 等。
