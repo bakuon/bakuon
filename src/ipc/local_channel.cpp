@@ -191,7 +191,7 @@ core::Status LocalChannel::connect(std::string_view endpoint, std::chrono::milli
 #    if defined(SO_NOSIGPIPE)
     const int no_sigpipe = 1;
     if (::setsockopt(impl_->socket->native_handle(), SOL_SOCKET, SO_NOSIGPIPE, &no_sigpipe,
-                     sizeof(no_sigpipe)) != 0)
+                     static_cast<socklen_t>(sizeof(no_sigpipe))) != 0)
         return core::Status::error(core::ErrorCode::Io, "setsockopt(SO_NOSIGPIPE) failed", errno);
 #    endif
     impl_->socket->non_blocking(true, error);
@@ -280,7 +280,7 @@ core::Status LocalChannel::accept(LocalChannel& client, std::chrono::millisecond
 #    if defined(SO_NOSIGPIPE)
     const int no_sigpipe = 1;
     if (::setsockopt(client.impl_->socket->native_handle(), SOL_SOCKET, SO_NOSIGPIPE, &no_sigpipe,
-                     sizeof(no_sigpipe)) != 0)
+                     static_cast<socklen_t>(sizeof(no_sigpipe))) != 0)
         return core::Status::error(core::ErrorCode::Io, "setsockopt(SO_NOSIGPIPE) failed", errno);
 #    endif
 #endif
