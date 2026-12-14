@@ -1,0 +1,168 @@
+# P0 后续实施路线
+
+> 状态基线：2026-12-15。本文记录 P0 Async IPC 基础能力验收后的后续实施顺序，是后续任务拆分、进度跟踪和阶段验收的依据。
+> 当前已通过的里程碑仅为 **P0 Async IPC 基础能力**，不代表 P0 全部完成，也不代表可以进入 P1。除非后续 ADR 或明确评审更新本路线，不得跳过依赖顺序直接推进后续阶段。
+
+## 总体顺序
+
+| 顺序 | 阶段 | 状态 | 主要目标 |
+|---|---|---|---|
+| P0.1 | Async IPC Reliability & Stress Testing | Planned | 补齐异步 IPC 并发、故障注入和生命周期压力验证 |
+| P0.2 | Supervisor Control Strand & Worker Identity | Planned | 建立串行化生命周期控制和稳定 Worker 身份/代际隔离 |
+| P0.3 | Automatic Reconnect & Restart Policy | Planned | 实现连接恢复、进程重启、退避和重启预算 |
+| P0.4 | Dynamic Worker Membership | Planned | 支持 Worker 动态加入、Drain、移除和优雅/强制停止 |
+| P0.5 | Cross-platform Lifecycle Validation | Planned | 完成 Windows/Linux/macOS 生命周期验证与平台问题闭环 |
+| P0.6 | CPU Shared Memory & Resource Registry | Planned | 建设 CPU 数据面、Lease/Owner/Generation 和崩溃回收 |
+
+## P0.1 — Async IPC Reliability & Stress Testing
+
+**目标：** 在引入更复杂的 Supervisor 恢复策略之前，证明现有 Async IPC 在竞争条件和故障路径下可靠。
+
+工作项：
+- 增加专用 Heartbeat timeout fault-injection 测试。
+- 覆盖 Request timeout、Cancel、Disconnect、Channel Close、Supervisor shutdown 的并发交错。
+- 压测 pending request 的 exactly-once completion，验证不会重复完成、遗漏完成或永久挂起。
+- 覆盖 write queue drain、partial write failure、close 和 shutdown 之间的竞态。
+- 建立可控 Fake Stream / Timer 或等效确定性测试设施，避免依赖脆弱的真实时间延迟。
+- 将测试纳入可重复执行的单元/集成测试目标。
+- 同步修正过时文档：README 当前实现状态、Async IPC 验收矩阵及后续缺口必须与实际代码和测试一致。
+
+验收标准：
+- 并发与故障注入测试可重复运行。
+- 每个请求的完成回调最多触发一次；所有已接纳请求在终止路径上都有明确结果。
+- 无死锁、永久等待、use-after-free、数据竞争或未解释的 sanitizer 报告。
+- 测试覆盖 timeout/cancel/disconnect/close/shutdown 交错，而非只覆盖各自独立路径。
+- 文档中的 Done/Implemented 状态有实际测试证据支撑。
+
+## P0.2 — Supervisor Control Strand & Worker Identity
+
+**目标：** 在自动重连和重启之前，先统一生命周期状态变更入口并建立可防止陈旧消息污染的新身份模型。
+
+工作项：
+- 明确 Supervisor Worker 生命周期状态机及合法状态迁移。
+- 引入稳定 WorkerId 与单调递增 Generation。
+- 通过 Control Strand（或 ADR 认可的等效串行执行上下文）串行化 Supervisor 生命周期状态变更。
+- Handshake 校验 Runtime Instance ID、WorkerId、Generation。
+- 所有异步完成、Session 事件和 Worker 消息都校验 Generation；拒绝旧 Generation 的迟到事件。
+- 明确 Process、Session、Channel 的所有权、关闭顺序和并发访问规则。
+
+验收标准：
+- Worker 重建或替换后，旧 Generation 的消息/回调不能改变当前 Worker 状态。
+- 生命周期状态变更具有单一、可审查的串行化入口。
+- Worker 身份不依赖 PID 单独判定，能够处理 PID 复用。
+- 状态机迁移和 stale-generation rejection 均有单元及集成测试。
+
+## P0.3 — Automatic Reconnect & Restart Policy
+
+**目标：** 在稳定身份和生命周期控制模型上实现有界、可诊断的恢复策略。
+
+工作项：
+- 区分同一 Worker 进程的 IPC Channel reconnect 与 Worker 进程退出后的 process restart。
+- 定义 reconnect timeout、retry window 和旧 Session 清理行为。
+- 进程重启后分配新的 Generation，并拒绝旧 Session/旧 Generation 的迟到数据。
+- 实现 capped exponential backoff 与 jitter。
+- 实现按 Worker/角色配置的 rolling restart budget。
+- 达到预算上限后进入明确 Failed 状态，并提供人工恢复路径。
+- 定义请求在断线期间的语义：区分确定未发送、可能已执行、结果未知；不得盲目重放非幂等请求。
+
+验收标准：
+- Channel 短暂断开与 Worker 进程退出走不同且可观测的恢复路径。
+- 重启次数、退避时间和预算耗尽行为可配置、可测试。
+- 旧 Generation 的请求响应和事件不会被新 Worker 接受。
+- 请求不会因自动恢复而被无条件重复执行。
+- 恢复失败最终收敛到明确状态，不会无限重启。
+
+## P0.4 — Dynamic Worker Membership
+
+**目标：** 在 Worker 身份、生命周期和恢复策略稳定后，支持运行期间动态增删 Worker。
+
+工作项：
+- 提供 Supervisor 层的 Worker add/remove 操作，例如 add_worker(spec)、remove_worker(id, graceful_timeout)。
+- 定义 Draining 状态及其状态迁移。
+- Drain 期间拒绝新任务/请求，并按策略处理已接纳任务和 pending request。
+- 实现优雅 Shutdown、超时后的强制终止和资源清理。
+- Worker 增删期间保证其他 Worker 不受无关影响。
+- 明确 Worker Registry 并发语义和操作幂等性。
+
+验收标准：
+- 可在 Supervisor 运行期间添加、查询、Drain、移除 Worker。
+- Drain 后不再接纳新工作，已有工作按策略完成或被明确取消。
+- 优雅停止超时后能够安全强制终止并清理 Session/Process 状态。
+- 多 Worker 并行运行时，单个 Worker 增删不会阻塞或破坏其他 Worker。
+
+## P0.5 — Cross-platform Lifecycle Validation
+
+**目标：** 对已实现的 IPC 与 Supervisor 生命周期进行真实平台验证，关闭平台差异风险。
+
+工作项：
+- Windows Named Pipe：连接、取消、关闭、重连、并发请求及对象生命周期压力测试。
+- Linux/macOS Unix Domain Socket：同等生命周期和并发压力测试。
+- 建立/维护 Linux GCC、Linux Clang、Windows MSVC、macOS Apple Clang 的构建与测试结果矩阵。
+- 在可用环境运行 ASan/UBSan/TSan 等适用检查，并记录工具或平台限制。
+- 修复并复测 macOS 当前已知构建问题；在实际成功验证前，不得把 macOS 状态标记为通过。
+
+验收标准：
+- 每个平台的状态来自实际构建/测试结果，而非仅由 CI workflow 已触发或排队推断。
+- Windows Named Pipe 与 POSIX Socket 的取消、关闭和生命周期行为有针对性测试。
+- 平台失败项有明确责任任务和复测结果。
+- 未验证的平台必须保持 Pending/Blocked/Failed 等真实状态，不得标注 Done。
+
+## P0.6 — CPU Shared Memory & Resource Registry
+
+**前置条件：** P0.1 至 P0.5 完成，或经正式评审明确记录可并行的独立工作及其风险。
+
+**目标：** 建立跨进程 CPU Data Plane 和资源生命周期管理基础。
+
+工作项：
+- Shared Memory Segment Header、ABI/布局版本和边界验证。
+- Buffer Pool / Fixed Pool 与明确容量、Backpressure。
+- SPSC Ring 与 MPSC Event Queue。
+- Resource ID + Generation、Owner、Permission、Lease。
+- Handle Broker 与平台 Native Handle RAII/传递。
+- Lease revoke/reclaim、Owner crash recovery 和资源清理。
+- 多进程并发、映射地址不同、慢消费者、Pool 耗尽和 Owner 崩溃测试。
+
+验收标准：
+- 跨进程共享内存只使用固定布局数据、Offset 和 ID，不保存进程本地指针。
+- Offset/Length/Capacity/Generation 均有边界和有效性检查。
+- Buffer Pool 容量有界且 Backpressure 行为可观测。
+- Owner 崩溃后资源不会被过早复用或永久泄漏。
+- Lease、权限、撤销、回收和代际隔离有多进程测试证据。
+
+## 当前进度基线
+
+- [x] P0 Async IPC 基础能力：用户已确认该基础里程碑通过。
+- [ ] P0.1 Async IPC Reliability & Stress Testing
+- [ ] P0.2 Supervisor Control Strand & Worker Identity
+- [ ] P0.3 Automatic Reconnect & Restart Policy
+- [ ] P0.4 Dynamic Worker Membership
+- [ ] P0.5 Cross-platform Lifecycle Validation
+- [ ] P0.6 CPU Shared Memory & Resource Registry
+- [ ] P1 图形与数据面：在 P0 后续路线完成并经评审前不启动。
+
+注意：勾选状态代表项目阶段验收状态，不代表某个代码分支中存在相关接口或部分实现。每次阶段状态变更都必须附上对应 PR/commit、实际构建命令、测试结果和未解决限制。
+
+## 本地构建与 CI 判定策略
+
+1. 如果实现工作环境恢复到具有仓库工作副本、依赖可用且可执行构建/测试的本地容器环境，优先在该环境直接构建验证。
+2. 本地可用构建环境限定为 **Linux + GCC 或 Linux + Clang**。必须记录编译器版本、CMake/Ninja 配置、构建命令、测试命令及实际结果。
+3. 对本地 Linux GCC/Clang 已实际执行并得到的构建/测试结果，可以直接作为本地验证结论；**无需等待 GitHub Actions CI 返回后才判断本地构建状态**。
+4. 本地结果与 GitHub Actions 结果必须分开记录。Linux 本地通过不代表 Windows/macOS 通过，也不替代对应平台验证。
+5. 如果本地容器不可用、依赖未准备好或构建未实际执行，必须明确标注未运行/Blocked，不得推测通过。
+6. CI 仍用于补充平台覆盖和持续集成验证；本策略不是忽略 CI 失败，也不是把 CI 排队状态当作通过。
+
+## 执行与变更规则
+
+- 每个阶段先形成可审查的任务范围、接口影响、测试矩阵和验收标准，再开始实现。
+- 代码变更前同步 editor 最新代码；实现提交到新建分支，不直接提交到 editor 或其他既有分支。
+- 每阶段以最小可构建、可运行、可测试的垂直切片交付。
+- 任何未实际运行的构建/测试必须明确标记；不得将 Stub、Mock 或 TODO 描述为已完成能力。
+- 若实现中发现需要改变本路线、ADR 或依赖关系，先提交设计说明并评审，不得静默跳阶段。
+
+## 相关文档
+
+- [ADR 0005：异步控制面与 Worker 生命周期](../adr/0005-async-control-plane.md)
+- [ADR 0006：Runtime 并发与线程预算](../adr/0006-runtime-concurrency-and-thread-budget.md)
+- [ADR 0007：P0 Async IPC 生命周期强化](../adr/0007-p0-async-ipc-lifecycle-hardening.md)
+- [P0 Async IPC 验收矩阵](p0-async-ipc-acceptance.md)
+- [AI 工程实施规范](ai-engineering-spec.md)

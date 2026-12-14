@@ -76,6 +76,8 @@ This is the first synchronous control-plane vertical slice. Heartbeat monitoring
 
 ## Roadmap
 
+P0 Async IPC 基础能力验收后的后续实施顺序、阶段状态与本地构建判定规则统一记录在 [P0 后续实施路线](docs/architecture/p0-follow-up-roadmap.md)。该路线完成并经评审前，不进入 P1。
+
 1. Platform identity, clock, process-instance IDs and native handle RAII.
 2. Protobuf schema/code generation and local control IPC.
 3. Supervisor + Echo Worker + CLI control commands.
