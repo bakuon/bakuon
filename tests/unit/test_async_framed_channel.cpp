@@ -122,7 +122,7 @@ int main()
     incoming.mutable_command()->set_kind(bakuon::protocol::v1::Command::PING);
     const auto input_frame = make_frame(incoming);
     auto stream = std::make_shared<MemoryStream>(input_frame);
-    auto channel = std::make_shared<bakuon::ipc::AsyncFramedChannel>(stream, 4096U);
+    auto channel = std::make_shared<bakuon::ipc::AsyncFramedChannel>(stream, nullptr, 4096U);
 
     std::size_t received{};
     auto status = channel->start(
