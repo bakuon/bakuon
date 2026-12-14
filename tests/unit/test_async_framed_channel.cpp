@@ -177,7 +177,10 @@ private:
     if (!status || !stream)
         return false;
 
-    auto channel = std::make_shared<bakuon::ipc::AsyncFramedChannel>(stream, nullptr, 4096U);
+    auto timers = runtime.make_timer_service();
+    if (!timers)
+        return false;
+    auto channel = std::make_shared<bakuon::ipc::AsyncFramedChannel>(stream, timers, 4096U);
     std::promise<bool> received;
     auto received_future = received.get_future();
     status = channel->start([&received](bakuon::core::Status result,
@@ -208,10 +211,25 @@ private:
 
     bakuon::protocol::v1::Envelope received_response;
     status = client.receive(received_response, bakuon::ipc::kMaxMessageBytes, 1s);
+    if (!status || !received_response.has_response()
+        || received_response.response().code() != bakuon::protocol::v1::Response::OK)
+        return false;
+
+    auto timed_request = bakuon::ipc::make_envelope();
+    timed_request.mutable_command()->set_kind(bakuon::protocol::v1::Command::PING);
+    std::promise<bool> timed_out;
+    auto timeout_future = timed_out.get_future();
+    status = channel->async_request(
+        timed_request, 50ms,
+        [&timed_out](bakuon::core::Status result, bakuon::protocol::v1::Envelope) {
+            timed_out.set_value(result.code == bakuon::core::ErrorCode::Timeout);
+        });
+    const bool deadline_observed = status
+        && timeout_future.wait_for(2s) == std::future_status::ready
+        && timeout_future.get();
     channel->close();
     runtime.stop();
-    return status && received_response.has_response()
-        && received_response.response().code() == bakuon::protocol::v1::Response::OK;
+    return deadline_observed;
 }
 
 int main()
