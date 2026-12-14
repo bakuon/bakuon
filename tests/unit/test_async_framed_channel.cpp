@@ -42,14 +42,41 @@ public:
     void async_write_some(ConstBuffer buffer, std::size_t offset, std::size_t length,
                           IoHandler handler) override
     {
-        const auto count = std::min<std::size_t>(length, 3U);
+        std::size_t count{};
         {
             std::lock_guard lock(mutex_);
+            if (hold_writes_) {
+                pending_write_buffer_ = std::move(buffer);
+                pending_write_offset_ = offset;
+                pending_write_length_ = length;
+                pending_write_ = std::move(handler);
+                return;
+            }
+            count = std::min<std::size_t>(length, 3U);
             output_.insert(output_.end(),
                            buffer->begin() + static_cast<std::ptrdiff_t>(offset),
                            buffer->begin() + static_cast<std::ptrdiff_t>(offset + count));
         }
         handler(bakuon::core::Status::ok(), count);
+    }
+
+    void hold_writes()
+    {
+        std::lock_guard lock(mutex_);
+        hold_writes_ = true;
+    }
+
+    void fail_pending_write()
+    {
+        IoHandler handler;
+        {
+            std::lock_guard lock(mutex_);
+            handler = std::move(pending_write_);
+            pending_write_buffer_.reset();
+        }
+        if (handler)
+            handler(bakuon::core::Status::error(
+                bakuon::core::ErrorCode::Io, "injected write failure"), 0);
     }
 
     void close() noexcept override
@@ -103,6 +130,11 @@ private:
     std::size_t pending_offset_{};
     std::size_t pending_length_{};
     IoHandler pending_read_;
+    bool hold_writes_{};
+    ConstBuffer pending_write_buffer_;
+    std::size_t pending_write_offset_{};
+    std::size_t pending_write_length_{};
+    IoHandler pending_write_;
 };
 
 class MemoryTimers final : public bakuon::ipc::AsyncTimerService {
@@ -388,6 +420,32 @@ int main()
         return EXIT_FAILURE;
     }
 
+
+
+    auto failing_stream = std::make_shared<MemoryStream>(std::vector<std::byte>{});
+    failing_stream->hold_writes();
+    auto failing_channel = std::make_shared<bakuon::ipc::AsyncFramedChannel>(
+        failing_stream, std::make_shared<MemoryTimers>(), 4096U);
+    std::size_t failed_write_completions{};
+    auto first_write = bakuon::ipc::make_envelope();
+    first_write.mutable_command()->set_kind(bakuon::protocol::v1::Command::PING);
+    auto second_write = bakuon::ipc::make_envelope();
+    second_write.mutable_command()->set_kind(bakuon::protocol::v1::Command::STATUS);
+    const auto record_write_failure = [&failed_write_completions](
+        bakuon::core::Status result) {
+        if (result.code == bakuon::core::ErrorCode::Io)
+            ++failed_write_completions;
+    };
+    const auto first_write_status = failing_channel->async_send(
+        first_write, record_write_failure);
+    const auto second_write_status = failing_channel->async_send(
+        second_write, record_write_failure);
+    failing_stream->fail_pending_write();
+    if (!first_write_status || !second_write_status
+        || failing_channel->is_open() || failed_write_completions != 2U) {
+        std::cerr << "FAIL: write failure did not drain queued completions\\n";
+        return EXIT_FAILURE;
+    }
 
     auto capacity_stream = std::make_shared<MemoryStream>(std::vector<std::byte>{});
     auto capacity_timers = std::make_shared<MemoryTimers>();

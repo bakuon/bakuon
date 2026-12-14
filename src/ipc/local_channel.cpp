@@ -6,6 +6,7 @@
 #include <atomic>
 #include <mutex>
 #include <system_error>
+#include <thread>
 #include <unordered_map>
 #include <utility>
 #include <vector>

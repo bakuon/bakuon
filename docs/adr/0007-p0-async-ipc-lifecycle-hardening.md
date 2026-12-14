@@ -44,3 +44,11 @@ The public `LocalChannel` API remains project-owned and PIMPL-based. The impleme
 - `local_channel.cpp` retains only the shared I/O runtime, timer service, and public API delegation.
 
 The backend contract is private to `src/ipc`; no OS handle or Boost.Asio transport type is exposed through installed public headers.
+
+## P0 write failure and queue-drain validation
+
+The unit suite now holds an initial write in flight, queues a second frame, injects a transport write failure, and verifies that both completion handlers receive an I/O failure exactly once and that the channel transitions to closed. This complements the pending-request and byte/request admission tests.
+
+## P0 scope boundary
+
+The current P0 implementation validates one Worker session per process, asynchronous request multiplexing, deadlines, cancellation, bounded admission, process-exit detection, and graceful/forced shutdown. Automatic reconnect/restart budgets, Worker generation fencing, and dynamic membership remain follow-on work described by ADR 0005; they are not claimed as implemented by this P0 increment.
