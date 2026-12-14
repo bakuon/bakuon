@@ -49,7 +49,15 @@ public:
 
     void close() noexcept override
     {
-        std::lock_guard lock(mutex_);
+        IoHandler handler;
+        {
+            std::lock_guard lock(mutex_);
+            handler = std::move(pending_read_);
+            pending_buffer_.reset();
+        }
+        if (handler)
+            handler(bakuon::core::Status::error(
+                bakuon::core::ErrorCode::Cancelled, "memory stream closed"), 0);
     }
 
     void feed(std::vector<std::byte> bytes)
