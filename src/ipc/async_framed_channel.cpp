@@ -71,43 +71,39 @@ struct AsyncFramedChannel::Impl final : std::enable_shared_from_this<Impl> {
     void read_exact(Buffer buffer, std::size_t offset, std::size_t length,
                     AsyncByteStream::IoHandler completion)
     {
-        auto step = std::make_shared<std::function<void(std::size_t)>>();
+        read_exact_step(std::move(buffer), offset, length, 0, std::move(completion));
+    }
+
+    void read_exact_step(Buffer buffer, std::size_t offset, std::size_t length,
+                         std::size_t transferred,
+                         AsyncByteStream::IoHandler completion)
+    {
+        if (transferred == length) {
+            completion(core::Status::ok(), transferred);
+            return;
+        }
+
         const auto weak = weak_from_this();
-        *step = [weak, buffer = std::move(buffer), offset, length,
-                 completion = std::move(completion), step](std::size_t transferred) mutable {
-            const auto self = weak.lock();
-            if (!self) {
-                *step = {};
-                return;
-            }
-            if (transferred == length) {
-                *step = {};
-                completion(core::Status::ok(), transferred);
-                return;
-            }
-            const auto remaining = length - transferred;
-            self->stream->async_read_some(
-                buffer, offset + transferred, remaining,
-                [step, transferred, length, weak](core::Status status,
-                                                  std::size_t count) mutable {
-                    if (!status) {
-                        *step = {};
-                        if (const auto current = weak.lock())
-                            current->report_read_error(std::move(status));
-                        return;
-                    }
-                    if (count == 0 || count > length - transferred) {
-                        *step = {};
-                        if (const auto current = weak.lock()) {
-                            current->report_read_error(core::Status::error(
-                                core::ErrorCode::Io, "invalid asynchronous read completion"));
-                        }
-                        return;
-                    }
-                    (*step)(transferred + count);
-                });
-        };
-        (*step)(0);
+        stream->async_read_some(
+            buffer, offset + transferred, length - transferred,
+            [weak, buffer = std::move(buffer), offset, length, transferred,
+             completion = std::move(completion)](core::Status status,
+                                                 std::size_t count) mutable {
+                const auto self = weak.lock();
+                if (!self)
+                    return;
+                if (!status) {
+                    self->report_read_error(std::move(status));
+                    return;
+                }
+                if (count == 0 || count > length - transferred) {
+                    self->report_read_error(core::Status::error(
+                        core::ErrorCode::Io, "invalid asynchronous read completion"));
+                    return;
+                }
+                self->read_exact_step(std::move(buffer), offset, length,
+                                      transferred + count, std::move(completion));
+            });
     }
 
     void begin_read()
@@ -249,6 +245,14 @@ struct AsyncFramedChannel::Impl final : std::enable_shared_from_this<Impl> {
         if (failed) {
             stream->close();
             fail_writes(status);
+            fail_pending(status);
+            MessageHandler handler;
+            {
+                std::lock_guard lock(mutex);
+                handler = message_handler;
+            }
+            if (handler)
+                handler(status, {});
             return;
         }
         if (completion)
@@ -482,8 +486,10 @@ void AsyncFramedChannel::close() noexcept
         impl_->read_active = false;
     }
     impl_->stream->close();
-    impl_->fail_writes(core::Status::error(core::ErrorCode::Cancelled,
-                                           "async channel was closed"));
+    const auto reason = core::Status::error(core::ErrorCode::Cancelled,
+                                            "async channel was closed");
+    impl_->fail_writes(reason);
+    impl_->fail_pending(reason);
 }
 
 bool AsyncFramedChannel::is_open() const noexcept
