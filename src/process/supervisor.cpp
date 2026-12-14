@@ -4,6 +4,7 @@
 #include <bakuon/platform/process.hpp>
 #include <bakuon/process/supervisor.hpp>
 
+#include <atomic>
 #include <chrono>
 #include <future>
 #include <string>
@@ -334,11 +335,14 @@ core::Status Supervisor::ping(std::size_t index)
     command.mutable_command()->set_name("ping");
 
     auto completion = std::make_shared<std::promise<core::Status>>();
+    auto completed = std::make_shared<std::atomic_bool>(false);
     auto result = completion->get_future();
     auto status = channel->async_request(
         command, kRequestTimeout,
-        [completion, runtime_id, worker_id](core::Status request_status,
-                                            protocol::v1::Envelope response) {
+        [completion, completed, runtime_id, worker_id](
+            core::Status request_status, protocol::v1::Envelope response) {
+            if (completed->exchange(true))
+                return;
             if (!request_status) {
                 completion->set_value(std::move(request_status));
                 return;
@@ -393,13 +397,16 @@ core::Status Supervisor::stop()
         command.mutable_command()->set_name("shutdown");
 
         auto completion = std::make_shared<std::promise<core::Status>>();
+        auto completed = std::make_shared<std::atomic_bool>(false);
         shutdown_results.push_back(completion->get_future());
         const auto worker_id = session.info.id;
         const auto runtime_id = runtime_id_;
         const auto status = session.channel->async_request(
             command, kRequestTimeout,
-            [completion, worker_id, runtime_id](core::Status request_status,
-                                                protocol::v1::Envelope response) {
+            [completion, completed, worker_id, runtime_id](
+                core::Status request_status, protocol::v1::Envelope response) {
+                if (completed->exchange(true))
+                    return;
                 if (!request_status) {
                     completion->set_value(std::move(request_status));
                     return;
@@ -407,7 +414,8 @@ core::Status Supervisor::stop()
                 completion->set_value(validate_response(response, runtime_id, worker_id));
             });
         if (!status) {
-            completion->set_value(status);
+            if (!completed->exchange(true))
+                completion->set_value(status);
             if (first_error)
                 first_error = status;
         }
