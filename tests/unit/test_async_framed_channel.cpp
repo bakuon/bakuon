@@ -23,6 +23,7 @@ public:
                 pending_read_ = std::move(handler);
                 pending_buffer_ = std::move(buffer);
                 pending_offset_ = offset;
+                pending_length_ = length;
                 return;
             }
             count = std::min(length, input_.size() - read_offset_);
@@ -51,6 +52,29 @@ public:
         std::lock_guard lock(mutex_);
     }
 
+    void feed(std::vector<std::byte> bytes)
+    {
+        IoHandler handler;
+        Buffer buffer;
+        std::size_t offset{};
+        std::size_t count{};
+        {
+            std::lock_guard lock(mutex_);
+            input_.insert(input_.end(), bytes.begin(), bytes.end());
+            if (pending_read_ && read_offset_ < input_.size()) {
+                handler = std::move(pending_read_);
+                buffer = std::move(pending_buffer_);
+                offset = pending_offset_;
+                count = std::min(pending_length_, input_.size() - read_offset_);
+                std::copy_n(input_.begin() + static_cast<std::ptrdiff_t>(read_offset_), count,
+                            buffer->begin() + static_cast<std::ptrdiff_t>(offset));
+                read_offset_ += count;
+            }
+        }
+        if (handler)
+            handler(bakuon::core::Status::ok(), count);
+    }
+
     [[nodiscard]] std::vector<std::byte> output() const
     {
         std::lock_guard lock(mutex_);
@@ -64,6 +88,7 @@ private:
     std::size_t read_offset_{};
     Buffer pending_buffer_;
     std::size_t pending_offset_{};
+    std::size_t pending_length_{};
     IoHandler pending_read_;
 };
 
@@ -91,15 +116,22 @@ int main()
     auto stream = std::make_shared<MemoryStream>(input_frame);
     auto channel = std::make_shared<bakuon::ipc::AsyncFramedChannel>(stream, 4096U);
 
-    bool received{};
+    std::size_t received{};
     auto status = channel->start(
         [&received](bakuon::core::Status result, bakuon::protocol::v1::Envelope message) {
-            if (result && message.has_command()
-                && message.command().kind() == bakuon::protocol::v1::Command::PING)
-                received = true;
+            if (result && message.has_command())
+                ++received;
         });
-    if (!status || !received) {
+    if (!status || received != 1U) {
         std::cerr << "FAIL: asynchronous frame read\n";
+        return EXIT_FAILURE;
+    }
+
+    auto second = bakuon::ipc::make_envelope();
+    second.mutable_command()->set_kind(bakuon::protocol::v1::Command::STATUS);
+    stream->feed(make_frame(second));
+    if (received != 2U) {
+        std::cerr << "FAIL: asynchronous read chain did not continue\\n";
         return EXIT_FAILURE;
     }
 
