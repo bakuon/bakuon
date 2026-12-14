@@ -2,7 +2,7 @@
 #include <bakuon/ipc/local_channel.hpp>
 
 #include <algorithm>
-#include <array>
+#include <deque>
 #include <limits>
 #include <mutex>
 #include <utility>
@@ -201,7 +201,7 @@ struct AsyncFramedChannel::Impl final : std::enable_shared_from_this<Impl> {
     void complete_write(core::Status status, std::size_t count)
     {
         CompletionHandler completion;
-        bool continue_writing{};
+        bool failed{};
         {
             std::lock_guard lock(mutex);
             if (!open || writes.empty())
@@ -209,55 +209,32 @@ struct AsyncFramedChannel::Impl final : std::enable_shared_from_this<Impl> {
             auto& current = writes.front();
             const auto remaining = current.bytes->size() - current.offset;
             if (!status || count == 0 || count > remaining) {
+                if (status) {
+                    status = core::Status::error(
+                        core::ErrorCode::Io, "invalid asynchronous write completion");
+                }
                 open = false;
                 write_active = false;
+                failed = true;
             } else {
                 current.offset += count;
+                write_active = false;
                 if (current.offset == current.bytes->size()) {
                     queued_bytes -= current.bytes->size();
                     completion = std::move(current.completion);
                     writes.pop_front();
-                    write_active = false;
-                    continue_writing = !writes.empty();
                 }
             }
         }
 
-        if (!status || count == 0 || (!continue_writing && is_write_failed())) {
-            if (status && count == 0)
-                status = core::Status::error(core::ErrorCode::Io,
-                                             "zero-length asynchronous write");
-            else if (status && count > 0)
-                status = core::Status::error(core::ErrorCode::Io,
-                                             "invalid asynchronous write completion");
+        if (failed) {
             stream->close();
             fail_writes(status);
             return;
         }
         if (completion)
             completion(core::Status::ok());
-        if (continue_writing)
-            begin_write();
-        else
-            resume_partial_write();
-    }
-
-    [[nodiscard]] bool is_write_failed() const
-    {
-        std::lock_guard lock(mutex);
-        return !open;
-    }
-
-    void resume_partial_write()
-    {
-        bool pending{};
-        {
-            std::lock_guard lock(mutex);
-            if (open && write_active && !writes.empty())
-                pending = true;
-        }
-        if (pending)
-            begin_write();
+        begin_write();
     }
 
     void fail_writes(const core::Status& status)
@@ -339,10 +316,8 @@ core::Status AsyncFramedChannel::async_send(const protocol::v1::Envelope& messag
                                        "async write queue capacity exceeded");
         impl_->queued_bytes += frame->size();
         impl_->writes.push_back({std::move(frame), 0, std::move(handler)});
-        if (!impl_->write_active) {
-            impl_->write_active = true;
+        if (!impl_->write_active)
             start_write = true;
-        }
     }
     if (start_write)
         impl_->begin_write();
