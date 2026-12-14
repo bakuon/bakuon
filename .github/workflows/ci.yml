@@ -53,21 +53,26 @@ jobs:
         run: conan cache restore conan_cache.tgz
 
       - name: Detect Conan profile
-        run: conan profile detect --force
+        shell: bash
+        run: |
+          if [ "${{ matrix.compiler }}" == "clang" ]; then
+            export CC=clang
+            export CXX=clang++
+          fi
+          conan profile detect --force
 
       # 4. Ubuntu 下如果指定 clang，需同步告诉 Conan 使用 clang（否则 Conan 默认用 gcc 编译依赖）
       - name: Install dependency graph
         shell: bash
         run: |
-          EXTRA_ARGS=""
           if [ "${{ matrix.compiler }}" == "clang" ]; then
-            EXTRA_ARGS="-s compiler=clang -s compiler.version=18 -s compiler.libcxx=libstdc++11"
+            export CC=clang
+            export CXX=clang++
           fi
           conan install . -of build/conan --build=missing \
             -s build_type=Debug \
             -s compiler.cppstd=20 \
-            -c tools.cmake.cmaketoolchain:generator=Ninja \
-            $EXTRA_ARGS
+            -c tools.cmake.cmaketoolchain:generator=Ninja
 
       - name: Export Conan cache
         if: steps.conan-cache.outputs.cache-hit != 'true'
@@ -77,18 +82,17 @@ jobs:
       - name: Configure
         shell: bash
         run: |
+          if [ "${{ matrix.compiler }}" == "clang" ]; then
+            export CC=clang
+            export CXX=clang++
+          fi
+
           TOOLCHAIN_FILE=$(find build/conan -name "conan_toolchain.cmake" | head -n 1)
           echo "Found toolchain: $TOOLCHAIN_FILE"
-          
-          CXX_ARG=""
-          if [ "${{ matrix.compiler }}" == "clang" ]; then
-            CXX_ARG="-DCMAKE_C_COMPILER=clang -DCMAKE_CXX_COMPILER=clang++"
-          fi
 
           cmake -S . -B build/ci -G Ninja \
             -DCMAKE_BUILD_TYPE=Debug \
-            -DCMAKE_TOOLCHAIN_FILE="$TOOLCHAIN_FILE" \
-            $CXX_ARG
+            -DCMAKE_TOOLCHAIN_FILE="$TOOLCHAIN_FILE"
 
       - name: Build
         run: cmake --build build/ci --config Debug --parallel
