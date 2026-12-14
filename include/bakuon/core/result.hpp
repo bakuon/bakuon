@@ -16,6 +16,8 @@ enum class ErrorCode : std::uint32_t {
     ProcessExited,
     NotFound,
     AlreadyExists,
+    Backpressure,
+    Cancelled,
     Unsupported,
     Internal
 };
