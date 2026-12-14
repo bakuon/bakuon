@@ -31,7 +31,7 @@ public:
                 pending_length_ = length;
                 return;
             }
-            count = std::min(length, input_.size() - read_offset_);
+            count = std::min({length, std::size_t{3}, input_.size() - read_offset_});
             std::copy_n(input_.begin() + static_cast<std::ptrdiff_t>(read_offset_), count,
                         buffer->begin() + static_cast<std::ptrdiff_t>(offset));
             read_offset_ += count;
@@ -78,7 +78,7 @@ public:
                 handler = std::move(pending_read_);
                 buffer = std::move(pending_buffer_);
                 offset = pending_offset_;
-                count = std::min(pending_length_, input_.size() - read_offset_);
+                count = std::min({pending_length_, std::size_t{3}, input_.size() - read_offset_});
                 std::copy_n(input_.begin() + static_cast<std::ptrdiff_t>(read_offset_), count,
                             buffer->begin() + static_cast<std::ptrdiff_t>(offset));
                 read_offset_ += count;
