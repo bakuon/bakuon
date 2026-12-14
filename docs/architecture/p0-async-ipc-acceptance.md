@@ -1,0 +1,48 @@
+# P0 Async IPC Acceptance Matrix
+
+## Scope
+
+This matrix records the P0 asynchronous control-plane implementation. It does not claim that the later reconnect/restart and dynamic membership decisions in ADR 0005 are complete.
+
+## Implementation and test mapping
+
+| Requirement | Verification | Current evidence |
+|---|---|---|
+| One outstanding framed read chain; partial frame handling | Unit test feeds a frame in 3-byte fragments | Implemented |
+| Serialized partial writes | Unit test verifies complete frame bytes after partial writes | Implemented |
+| Multiple in-flight requests and out-of-order correlation | Unit test returns the second response before the first | Implemented |
+| Per-request deadline and cancellation | Unit tests trigger deadline and explicit cancellation | Implemented |
+| Disconnect/close releases pending requests | Unit test closes a channel with a pending request | Implemented |
+| Bounded outbound bytes | Unit test rejects a frame exceeding byte capacity | Implemented |
+| Bounded in-flight request count | Unit test rejects request admission above configured capacity | Implemented |
+| Write failure drains queued completions | Unit test holds two writes, injects failure, and checks both callbacks | Implemented |
+| Supervisor heartbeat and concurrent Worker requests | Control integration test exercises multi-Worker heartbeat and PING | Implemented |
+| Worker process exit changes readiness | Control integration test terminates a live Worker and waits for unready state | Implemented |
+| Concurrent idempotent shutdown | Control integration test calls `stop()` from two threads | Implemented |
+| OS-specific transport isolation | CMake selects Windows Named Pipe or POSIX Unix socket translation unit | Implemented |
+| macOS process ID declaration | POSIX platform source includes `unistd.h` | Fix committed; CI verification pending |
+
+## CI matrix
+
+Every implementation commit triggers the repository `c++ ci` pull-request workflow independently. Required jobs:
+
+- Ubuntu 24.04 / GCC
+- Ubuntu 24.04 / Clang
+- Windows 2022 / MSVC
+- macOS 14 / Apple Clang
+
+A commit is accepted only when all required jobs for the commit are green. The platform validation table is updated from actual job results, not from workflow dispatch or queue status alone.
+
+## Follow-on gaps (not part of this acceptance claim)
+
+- Automatic reconnect and bounded restart/backoff policy.
+- Worker generation identity and stale-generation rejection.
+- Dynamic Worker add/remove and drain semantics.
+- Dedicated Windows Named Pipe cancellation/lifetime stress tests.
+- Stress/race testing of timeout, cancellation, disconnect, and shutdown interleavings.
+- A control-strand migration consistent with the target architecture in ADR 0005.
+
+## Related decisions
+
+- [ADR 0005: Asynchronous Control Plane and Worker Lifecycle](../adr/0005-async-control-plane.md)
+- [ADR 0007: P0 Async IPC Lifecycle Hardening](../adr/0007-p0-async-ipc-lifecycle-hardening.md)
