@@ -35,6 +35,8 @@ A commit is accepted only when all required jobs for the commit are green. The p
 
 ## Follow-on gaps (not part of this acceptance claim)
 
+后续任务的正式顺序、阶段状态和验收边界见 [P0 后续实施路线](p0-follow-up-roadmap.md)。当前基础能力验收不代表 P0 全部完成，也不构成进入 P1 的批准。
+
 - Automatic reconnect and bounded restart/backoff policy.
 - Worker generation identity and stale-generation rejection.
 - Dynamic Worker add/remove and drain semantics.
