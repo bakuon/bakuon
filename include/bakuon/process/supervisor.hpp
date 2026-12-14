@@ -1,6 +1,7 @@
 #pragma once
 
 #include <bakuon/core/result.hpp>
+#include <bakuon/ipc/local_channel.hpp>
 
 #include <chrono>
 #include <cstddef>
@@ -9,7 +10,6 @@
 #include <mutex>
 #include <string>
 #include <string_view>
-#include <thread>
 #include <vector>
 
 namespace bakuon::supervisor {
@@ -45,14 +45,18 @@ public:
 private:
     struct WorkerSession;
 
-    void heartbeat_loop(std::stop_token stop_token);
+    void schedule_heartbeat();
+    void heartbeat_tick();
 
     static constexpr std::chrono::milliseconds kHeartbeatInterval{500};
     static constexpr std::chrono::milliseconds kHeartbeatTimeout{1000};
 
     std::string runtime_id_;
     mutable std::mutex mutex_;
-    std::jthread heartbeat_thread_;
+    ipc::AsyncIoRuntime io_runtime_;
+    std::shared_ptr<ipc::AsyncTimerService> timer_service_;
+    ipc::AsyncTimerService::TimerId heartbeat_timer_id_{};
+    bool running_{};
     std::vector<std::unique_ptr<WorkerSession>> sessions_;
     std::vector<WorkerInfo> workers_;
 };
