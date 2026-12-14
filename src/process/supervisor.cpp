@@ -1,5 +1,7 @@
+#include <bakuon/ipc/local_channel.hpp>
 #include <bakuon/platform/endpoint.hpp>
 #include <bakuon/platform/platform.hpp>
+#include <bakuon/platform/process.hpp>
 #include <bakuon/process/supervisor.hpp>
 
 #include <chrono>
@@ -33,16 +35,18 @@ struct Supervisor::WorkerSession
     WorkerInfo info;
 };
 
+// fix: MSVC error for std::vector<std::unique_ptr<WorkerSession>> sessions_;
+Supervisor::Supervisor() = default;
+
 Supervisor::~Supervisor()
 {
-    (void)stop();
+    (void) stop();
 }
 
 core::Status Supervisor::start(std::string_view worker_executable, std::size_t worker_count)
 {
     if (!sessions_.empty() || heartbeat_thread_.joinable())
-        return core::Status::error(core::ErrorCode::AlreadyExists,
-                                   "supervisor is already running");
+        return core::Status::error(core::ErrorCode::AlreadyExists, "supervisor is already running");
     if (worker_executable.empty() || worker_count == 0 || worker_count > kMaximumWorkers)
         return core::Status::error(core::ErrorCode::InvalidArgument,
                                    "worker executable or worker count is invalid");
@@ -52,20 +56,21 @@ core::Status Supervisor::start(std::string_view worker_executable, std::size_t w
     const std::string executable(worker_executable);
 
     const auto fail_start = [this](core::Status failure) {
-        (void)stop();
+        (void) stop();
         return failure;
     };
 
     for (std::size_t index = 0; index < worker_count; ++index) {
         auto session = std::make_unique<WorkerSession>();
-        const auto endpoint = platform::default_endpoint_for_runtime(
-            runtime_id_ + "-" + std::to_string(index));
+        const auto endpoint = platform::default_endpoint_for_runtime(runtime_id_ + "-"
+                                                                     + std::to_string(index));
         auto status = session->server.listen(endpoint);
         if (!status)
             return fail_start(status);
 
-        const platform::ProcessSpec spec{
-            executable, {"--endpoint", endpoint, "--runtime-id", runtime_id_}, {}};
+        const platform::ProcessSpec spec{executable,
+                                         {"--endpoint", endpoint, "--runtime-id", runtime_id_},
+                                         {}};
         status = platform::Process::launch(spec, session->process);
         if (!status)
             return fail_start(status);
@@ -88,7 +93,7 @@ core::Status Supervisor::start(std::string_view worker_executable, std::size_t w
             || hello.handshake().min_protocol_major() > ipc::kProtocolMajor
             || hello.handshake().max_protocol_major() < ipc::kProtocolMajor) {
             return fail_start(core::Status::error(core::ErrorCode::VersionMismatch,
-                "worker handshake is invalid or incompatible"));
+                                                  "worker handshake is invalid or incompatible"));
         }
 
         auto acknowledgement = ipc::make_envelope();
@@ -105,13 +110,17 @@ core::Status Supervisor::start(std::string_view worker_executable, std::size_t w
         if (!status)
             return fail_start(status);
 
-        current.info = {hello.source_instance_id(), hello.handshake().role(), endpoint,
-                        current.process.pid(), 0, 0, true};
+        current.info = {hello.source_instance_id(),
+                        hello.handshake().role(),
+                        endpoint,
+                        current.process.pid(),
+                        0,
+                        0,
+                        true};
         workers_.push_back(current.info);
     }
 
-    heartbeat_thread_ = std::jthread(
-        [this](std::stop_token token) { heartbeat_loop(token); });
+    heartbeat_thread_ = std::jthread([this](std::stop_token token) { heartbeat_loop(token); });
     return core::Status::ok();
 }
 
@@ -141,21 +150,20 @@ void Supervisor::heartbeat_loop(std::stop_token stop_token)
             auto status = session.client.send(request, kHeartbeatTimeout);
             protocol::v1::Envelope response;
             if (status)
-                status = session.client.receive(response, ipc::kMaxMessageBytes,
-                                                kHeartbeatTimeout);
+                status = session.client.receive(response, ipc::kMaxMessageBytes, kHeartbeatTimeout);
 
             if (!status || !response.has_heartbeat()
                 || response.correlation_id() != request.message_id()
                 || response.runtime_instance_id() != runtime_id_
                 || response.source_instance_id() != session.info.id
                 || response.heartbeat().monotonic_time_ns()
-                    != request.heartbeat().monotonic_time_ns()
+                       != request.heartbeat().monotonic_time_ns()
                 || response.heartbeat().process_state() != 1) {
                 workers_[index].ready = false;
                 session.info.ready = false;
-                (void)session.process.terminate();
+                (void) session.process.terminate();
                 int exit_code{};
-                (void)session.process.wait(kForcedShutdownMs, exit_code);
+                (void) session.process.wait(kForcedShutdownMs, exit_code);
                 continue;
             }
 
@@ -177,8 +185,8 @@ std::vector<WorkerInfo> Supervisor::workers() const
 core::Status Supervisor::ping(std::size_t index)
 {
     std::lock_guard lock(mutex_);
-    if (index >= workers_.size() || index >= sessions_.size()
-        || !workers_[index].ready || !sessions_[index]->client.valid()) {
+    if (index >= workers_.size() || index >= sessions_.size() || !workers_[index].ready
+        || !sessions_[index]->client.valid()) {
         return core::Status::error(core::ErrorCode::NotFound, "ready worker not found");
     }
 
@@ -233,16 +241,18 @@ core::Status Supervisor::stop()
                 command_status = session.client.send(command, kRequestTimeout);
                 if (command_status) {
                     protocol::v1::Envelope response;
-                    command_status = session.client.receive(
-                        response, ipc::kMaxMessageBytes, kRequestTimeout);
+                    command_status = session.client.receive(response,
+                                                            ipc::kMaxMessageBytes,
+                                                            kRequestTimeout);
                     if (command_status
                         && (!response.has_response()
                             || response.correlation_id() != command.message_id()
                             || response.runtime_instance_id() != runtime_id_
                             || response.source_instance_id() != session.info.id
                             || response.response().code() != protocol::v1::Response::OK)) {
-                        command_status = core::Status::error(
-                            core::ErrorCode::Protocol, "worker shutdown response was invalid");
+                        command_status
+                            = core::Status::error(core::ErrorCode::Protocol,
+                                                  "worker shutdown response was invalid");
                     }
                 }
             } else {

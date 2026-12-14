@@ -28,7 +28,7 @@ struct WorkerInfo
 class Supervisor final
 {
 public:
-    Supervisor() = default;
+    Supervisor();
     ~Supervisor();
 
     Supervisor(const Supervisor&) = delete;
