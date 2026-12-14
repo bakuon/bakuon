@@ -85,8 +85,12 @@ int main(int argc, char** argv)
     }
     for (auto& result : ping_results) {
         status = result.get();
-        if (!status)
-            return fail("concurrent worker Ping/Pong round trip failed");
+        if (!status) {
+            std::cerr << "FAIL: concurrent worker Ping/Pong round trip failed: "
+                      << status.message << " (code="
+                      << static_cast<std::uint32_t>(status.code) << ")\\n";
+            return EXIT_FAILURE;
+        }
     }
 
     status = runtime.stop();
