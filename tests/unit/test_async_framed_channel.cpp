@@ -319,9 +319,26 @@ int main()
         return EXIT_FAILURE;
     }
 
+    auto pending_on_close = bakuon::ipc::make_envelope();
+    pending_on_close.mutable_command()->set_kind(bakuon::protocol::v1::Command::PING);
+    bool close_cancelled{};
+    status = channel->async_request(
+        pending_on_close, std::chrono::milliseconds{100},
+        [&close_cancelled](bakuon::core::Status result, bakuon::protocol::v1::Envelope) {
+            close_cancelled = result.code == bakuon::core::ErrorCode::Cancelled;
+        });
+    if (!status) {
+        std::cerr << "FAIL: request registration before close\\n";
+        return EXIT_FAILURE;
+    }
+
     channel->close();
     if (channel->is_open()) {
         std::cerr << "FAIL: asynchronous channel close\n";
+        return EXIT_FAILURE;
+    }
+    if (!close_cancelled) {
+        std::cerr << "FAIL: close did not complete pending request\\n";
         return EXIT_FAILURE;
     }
 
