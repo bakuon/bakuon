@@ -246,7 +246,7 @@ public:
     [[nodiscard]] TimerId schedule_after(std::chrono::milliseconds delay,
                                          Handler handler) override
     {
-        if (!active_ || delay.count() <= 0 || !handler)
+        if (delay.count() <= 0 || !handler)
             return 0;
         const auto id = next_id_.fetch_add(1, std::memory_order_relaxed);
         if (id == 0)
@@ -325,7 +325,7 @@ private:
     std::unordered_map<TimerId, std::shared_ptr<boost::asio::steady_timer>> timers_;
     std::atomic<TimerId> next_id_{1};
     bool active_{true};
-
+};
 
 } // namespace
  
