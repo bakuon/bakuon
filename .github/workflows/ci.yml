@@ -26,49 +26,72 @@ jobs:
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
+
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
-      - name: Setup MSVC  
+
+      # 1. 激活 MSVC 环境（仅 Windows）
+      - name: Setup MSVC
         if: runner.os == 'Windows'
         uses: ilammy/msvc-dev-cmd@v1
-      - name: Install Conan
-        run: python -m pip install --upgrade conan
+
+      # 2. 同时安装 conan 和 ninja，解决找不到 Ninja 的报错
+      - name: Install Conan & Ninja
+        run: python -m pip install --upgrade conan ninja
+
+      # 3. 缓存 Key 带上 matrix.os 和 compiler，避免 ubuntu 下 gcc/clang 互相覆盖缓存
       - name: Restore Conan cache packages
         id: conan-cache
         uses: actions/cache@v4
         with:
           path: conan_cache.tgz
-          key: conan-pkg-${{ runner.os }}-${{ hashFiles('**/conanfile.py') }}
+          key: conan-pkg-${{ matrix.os }}-${{ matrix.compiler }}-${{ hashFiles('**/conanfile.py') }}
+
       - name: Import Conan cache
         if: steps.conan-cache.outputs.cache-hit == 'true'
         run: conan cache restore conan_cache.tgz
+
       - name: Detect Conan profile
-        run: >
-          conan profile detect --force
+        run: conan profile detect --force
+
+      # 4. Ubuntu 下如果指定 clang，需同步告诉 Conan 使用 clang（否则 Conan 默认用 gcc 编译依赖）
       - name: Install dependency graph
-        run: >
-          conan install . -of build/conan --build=missing
-          -s build_type=Debug
-          -s compiler.cppstd=20
-          -c tools.cmake.cmaketoolchain:generator=Ninja
+        shell: bash
+        run: |
+          EXTRA_ARGS=""
+          if [ "${{ matrix.compiler }}" == "clang" ]; then
+            EXTRA_ARGS="-s compiler=clang -s compiler.version=18 -s compiler.libcxx=libstdc++11"
+          fi
+          conan install . -of build/conan --build=missing \
+            -s build_type=Debug \
+            -s compiler.cppstd=20 \
+            -c tools.cmake.cmaketoolchain:generator=Ninja \
+            $EXTRA_ARGS
+
       - name: Export Conan cache
         if: steps.conan-cache.outputs.cache-hit != 'true'
         run: conan cache save "*" --file=conan_cache.tgz
-      - name: Configure (Unix)
-        if: runner.os != 'Windows'
-        run: >
-          cmake -S . -B build/ci -G Ninja
-          -DCMAKE_BUILD_TYPE=Debug
-          -DCMAKE_TOOLCHAIN_FILE=build/conan/build/Debug/generators/conan_toolchain.cmake
-          ${{ matrix.compiler == 'clang' && '-DCMAKE_CXX_COMPILER=clang++' || '' }}
-      - name: Configure (Windows)
-        if: runner.os == 'Windows'
-        run: >
-          cmake -S . -B build/ci -G Ninja
-          -DCMAKE_BUILD_TYPE=Debug
-          -DCMAKE_TOOLCHAIN_FILE=build/conan/build/Debug/generators/conan_toolchain.cmake
+
+      # 5. 统一使用 bash，自动定位 conan_toolchain.cmake 路径，三端共用一套配置步骤
+      - name: Configure
+        shell: bash
+        run: |
+          TOOLCHAIN_FILE=$(find build/conan -name "conan_toolchain.cmake" | head -n 1)
+          echo "Found toolchain: $TOOLCHAIN_FILE"
+          
+          CXX_ARG=""
+          if [ "${{ matrix.compiler }}" == "clang" ]; then
+            CXX_ARG="-DCMAKE_C_COMPILER=clang -DCMAKE_CXX_COMPILER=clang++"
+          fi
+
+          cmake -S . -B build/ci -G Ninja \
+            -DCMAKE_BUILD_TYPE=Debug \
+            -DCMAKE_TOOLCHAIN_FILE="$TOOLCHAIN_FILE" \
+            $CXX_ARG
+
       - name: Build
         run: cmake --build build/ci --config Debug --parallel
+
       - name: Test
         run: ctest --test-dir build/ci -C Debug --output-on-failure
