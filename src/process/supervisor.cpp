@@ -353,7 +353,11 @@ core::Status Supervisor::ping(std::size_t index)
         return status;
     if (result.wait_for(kRequestWaitTimeout) != std::future_status::ready) {
         (void)channel->cancel_request(command.message_id());
-        return core::Status::error(core::ErrorCode::Timeout, "worker ping timed out");
+        return core::Status::error(
+            core::ErrorCode::Timeout,
+            "worker ping wait expired without request completion (message_id="
+                + std::to_string(command.message_id())
+                + ", channel_open=" + (channel->is_open() ? "true" : "false") + ")");
     }
     return result.get();
 }
