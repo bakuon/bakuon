@@ -74,7 +74,7 @@ target_include_directories(
 )
 target_link_libraries(bakuon_platform PUBLIC bakuon::core Threads::Threads PRIVATE bakuon::warnings)
 
-add_library(bakuon_ipc src/ipc/framing.cpp src/ipc/local_channel.cpp)
+add_library(bakuon_ipc src/ipc/async_framed_channel.cpp src/ipc/framing.cpp src/ipc/local_channel.cpp)
 add_library(bakuon::ipc ALIAS bakuon_ipc)
 target_include_directories(
     bakuon_ipc
