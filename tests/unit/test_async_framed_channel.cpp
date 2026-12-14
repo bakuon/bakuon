@@ -16,18 +16,20 @@ public:
     void async_read_some(Buffer buffer, std::size_t offset, std::size_t length,
                          IoHandler handler) override
     {
-        std::lock_guard lock(mutex_);
-        if (read_offset_ == input_.size()) {
-            pending_read_ = std::move(handler);
-            pending_buffer_ = std::move(buffer);
-            pending_offset_ = offset;
-            pending_length_ = length;
-            return;
+        std::size_t count{};
+        {
+            std::lock_guard lock(mutex_);
+            if (read_offset_ == input_.size()) {
+                pending_read_ = std::move(handler);
+                pending_buffer_ = std::move(buffer);
+                pending_offset_ = offset;
+                return;
+            }
+            count = std::min(length, input_.size() - read_offset_);
+            std::copy_n(input_.begin() + static_cast<std::ptrdiff_t>(read_offset_), count,
+                        buffer->begin() + static_cast<std::ptrdiff_t>(offset));
+            read_offset_ += count;
         }
-        const auto count = std::min(length, input_.size() - read_offset_);
-        std::copy_n(input_.begin() + static_cast<std::ptrdiff_t>(read_offset_), count,
-                    buffer->begin() + static_cast<std::ptrdiff_t>(offset));
-        read_offset_ += count;
         handler(bakuon::core::Status::ok(), count);
     }
 
@@ -47,7 +49,6 @@ public:
     void close() noexcept override
     {
         std::lock_guard lock(mutex_);
-        closed_ = true;
     }
 
     [[nodiscard]] std::vector<std::byte> output() const
@@ -63,9 +64,7 @@ private:
     std::size_t read_offset_{};
     Buffer pending_buffer_;
     std::size_t pending_offset_{};
-    std::size_t pending_length_{};
     IoHandler pending_read_;
-    bool closed_{};
 };
 
 [[nodiscard]] std::vector<std::byte> make_frame(const bakuon::protocol::v1::Envelope& message)
