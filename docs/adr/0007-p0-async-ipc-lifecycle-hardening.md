@@ -34,3 +34,13 @@ The regression suite verifies both admission limits and that closing a bounded s
 ## P0 Supervisor failure-path validation
 
 The control integration test now terminates one live Worker outside the Supervisor and verifies that the session becomes unready after process/transport loss. It then invokes `stop()` concurrently from two callers and requires both calls to complete successfully. The test uses the platform-native process termination primitive only in test code; production process ownership and reaping remain with `platform::Process`.
+
+## P0 platform backend isolation
+
+The public `LocalChannel` API remains project-owned and PIMPL-based. The implementation now delegates to an internal backend contract selected at configure time:
+
+- Windows: `local_channel_windows.cpp` owns Named Pipe handles and Asio stream-handle adaptation.
+- POSIX (Linux/macOS): `local_channel_posix.cpp` owns Unix-domain sockets and Asio local-stream adaptation.
+- `local_channel.cpp` retains only the shared I/O runtime, timer service, and public API delegation.
+
+The backend contract is private to `src/ipc`; no OS handle or Boost.Asio transport type is exposed through installed public headers.
