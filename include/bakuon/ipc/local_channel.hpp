@@ -30,6 +30,7 @@ public:
     AsyncIoRuntime& operator=(AsyncIoRuntime&&) = delete;
 
     [[nodiscard]] core::Status start(std::size_t thread_count);
+    // Close all transferred streams before stopping; pending cancellation handlers are drained.
     void stop() noexcept;
     [[nodiscard]] bool running() const noexcept;
     [[nodiscard]] std::shared_ptr<AsyncTimerService> make_timer_service();
