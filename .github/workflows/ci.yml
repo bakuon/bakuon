@@ -29,6 +29,9 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
+      - name: Setup MSVC  
+        if: runner.os == 'Windows'
+        uses: ilammy/msvc-dev-cmd@v1
       - name: Install Conan
         run: python -m pip install --upgrade conan
       - name: Restore Conan cache packages
@@ -44,7 +47,11 @@ jobs:
         run: |
           conan profile detect --force
       - name: Install dependency graph
-        run: conan install . -of build/conan --build=missing -s build_type=Debug -s compiler.cppstd=20
+        run: |
+          conan install . -of build/conan --build=missing \
+          -s build_type=Debug \
+          -s compiler.cppstd=20 \
+          -c tools.cmake.cmaketoolchain:generator=Ninja
       - name: Export Conan cache
         if: steps.conan-cache.outputs.cache-hit != 'true'
         run: conan cache save "*" --file=conan_cache.tgz
@@ -58,7 +65,7 @@ jobs:
       - name: Configure (Windows)
         if: runner.os == 'Windows'
         run: >
-          cmake -S . -B build/ci
+          cmake -S . -B build/ci -G Ninja
           -DCMAKE_BUILD_TYPE=Debug
           -DCMAKE_TOOLCHAIN_FILE=build/conan/build/Debug/generators/conan_toolchain.cmake
       - name: Build
