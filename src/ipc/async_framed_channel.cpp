@@ -84,8 +84,9 @@ struct AsyncFramedChannel::Impl final : std::enable_shared_from_this<Impl> {
         }
 
         const auto weak = weak_from_this();
+        const auto operation_buffer = buffer;
         stream->async_read_some(
-            buffer, offset + transferred, length - transferred,
+            operation_buffer, offset + transferred, length - transferred,
             [weak, buffer = std::move(buffer), offset, length, transferred,
              completion = std::move(completion)](core::Status status,
                                                  std::size_t count) mutable {
