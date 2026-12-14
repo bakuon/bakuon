@@ -30,3 +30,7 @@ The async framed session now enforces two independent limits:
 - In-flight request registrations are bounded by a configurable per-session count (default 256). Admission beyond either limit returns `ErrorCode::Backpressure`; it does not evict or overwrite an existing request.
 
 The regression suite verifies both admission limits and that closing a bounded session releases its pending request exactly once.
+
+## P0 Supervisor failure-path validation
+
+The control integration test now terminates one live Worker outside the Supervisor and verifies that the session becomes unready after process/transport loss. It then invokes `stop()` concurrently from two callers and requires both calls to complete successfully. The test uses the platform-native process termination primitive only in test code; production process ownership and reaping remain with `platform::Process`.
