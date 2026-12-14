@@ -4,6 +4,7 @@
 - Date: 2026-12-14
 - Supersedes: none
 - Depends on: ADR 0004
+- Related: ADR 0006
 
 ## Context
 
@@ -17,7 +18,7 @@ The existing implementation already has one process and one local endpoint per W
 
 Introduce an asynchronous channel API over Boost.Asio:
 
-- One `io_context` owned by the Runtime I/O service, with a bounded configurable thread pool.
+- An I/O runtime owns one or more `io_context` instances with a bounded, configurable I/O thread count. These threads are for I/O completion, timers, and short event-dispatch handlers only; they are not the general-purpose CPU task pool.
 - One independently owned transport session per Worker.
 - Each session has exactly one outstanding framed read chain and a serialized write queue.
 - Requests are correlated by `message_id`; responses resolve pending operations by `correlation_id`.
@@ -71,7 +72,17 @@ Membership operations:
 - Heartbeat uses the async request dispatcher; it must not block an I/O thread.
 - No automatic replay of non-idempotent commands. Requests are failed as indeterminate on disconnect unless a command explicitly opts into safe replay semantics.
 
-### 6. Threading and ownership
+### 6. Concurrency boundary
+
+Thread ownership and CPU parallelism are governed by ADR 0006:
+
+- Boost.Asio is the I/O/event execution facility. Its bounded threads run short completion handlers, timers, framing, and control-plane state dispatch only.
+- Taskflow is the sole general-purpose CPU task scheduler within a process. Renderer, Compute, and data-processing modules submit CPU work to the process-owned scheduler instead of creating module-local general-purpose pools.
+- Asio handlers must not synchronously wait for Taskflow work. CPU work must not run inline on an I/O executor. Cross-domain handoff must be explicit and bounded.
+- A process may have dedicated GUI, GPU submission, or platform event threads where required. These are role-specific threads, not additional general-purpose pools.
+- In a multi-process Runtime, each process has its own scheduler instance and local budget. Supervisor-level resource policy assigns per-Worker budgets; it does not pretend that thread pools can be shared across process boundaries.
+
+### 7. Threading and ownership
 
 - Supervisor state transitions are serialized on a control strand.
 - Each Worker session owns its channel, pending requests, process handle, timers, and generation.
@@ -79,7 +90,7 @@ Membership operations:
 - Process termination/reaping is performed by a lifecycle executor, not by the socket completion handler.
 - Public snapshot APIs return immutable value snapshots.
 
-### 7. Compatibility and protocol
+### 8. Compatibility and protocol
 
 Extend the Protobuf schema additively. Include Worker ID and generation in registration/control envelopes or a versioned Worker identity message. Preserve existing field numbers and reserve removed numbers. Handshake validates both protocol major and supported minor range.
 
@@ -90,11 +101,13 @@ Positive:
 - Heartbeat does not block command traffic.
 - Worker replacement is isolated by generation.
 - OS-specific I/O remains behind backend boundaries.
+- Future CPU rendering/compute tasks have a stable scheduler boundary and cannot silently expand the I/O pool.
 
 Costs:
 - Async cancellation, lifetime, ordering, and backpressure require dedicated tests.
 - Windows named-pipe support must be validated against the exact Boost version and MSVC CI.
 - The synchronous API and async API temporarily coexist.
+- Per-process CPU budgets need Supervisor policy before many CPU-heavy Workers are enabled.
 
 ## Required tests
 
@@ -110,3 +123,5 @@ Costs:
 - Supervisor shutdown while timers and completions are queued.
 - Windows named-pipe cancellation and handle lifetime tests.
 - POSIX socket cancellation, unlink, and peer-close tests.
+- Verify CPU-heavy work is dispatched to Taskflow and never runs inline on Asio I/O threads.
+- Verify configured I/O and CPU worker budgets are respected under multi-Worker load.
