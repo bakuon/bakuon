@@ -4,12 +4,16 @@
 #include <chrono>
 #include <limits>
 #include <string>
+#include <system_error>
+#include <thread>
 #include <utility>
+#include <vector>
+#include <boost/asio.hpp>
 #if defined(_WIN32)
 #    define NOMINMAX
 #    include <windows.h>
+#    include <boost/asio/windows/stream_handle.hpp>
 #else
-#    include <boost/asio.hpp>
 #    include <cerrno>
 #    include <poll.h>
 #    include <sys/socket.h>
@@ -159,7 +163,136 @@ struct EventHandle final {
     return core::Status::ok();
 }
 #endif
+
+[[nodiscard]] core::Status asio_status(const boost::system::error_code& error)
+{
+    if (!error)
+        return core::Status::ok();
+    const auto code = error == boost::asio::error::operation_aborted
+        ? core::ErrorCode::Cancelled : core::ErrorCode::Io;
+    return core::Status::error(code, error.message(), error.value());
+}
+
+class AsioByteStream final : public AsyncByteStream {
+public:
+#if defined(_WIN32)
+    explicit AsioByteStream(boost::asio::io_context& io) : stream_(io) {}
+    void assign(HANDLE handle, boost::system::error_code& error)
+    {
+        stream_.assign(handle, error);
+    }
+#else
+    explicit AsioByteStream(boost::asio::io_context& io) : stream_(io) {}
+    void assign(boost::asio::local::stream_protocol protocol, int descriptor,
+                boost::system::error_code& error)
+    {
+        stream_.assign(protocol, descriptor, error);
+    }
+#endif
+
+    void async_read_some(Buffer buffer, std::size_t offset, std::size_t length,
+                         IoHandler handler) override
+    {
+        if (!buffer || offset > buffer->size() || length > buffer->size() - offset) {
+            handler(core::Status::error(core::ErrorCode::InvalidArgument,
+                                        "invalid asynchronous read buffer"), 0);
+            return;
+        }
+        stream_.async_read_some(boost::asio::buffer(buffer->data() + offset, length),
+            [handler = std::move(handler)](const boost::system::error_code& error,
+                                           std::size_t count) mutable {
+                handler(asio_status(error), count);
+            });
+    }
+
+    void async_write_some(ConstBuffer buffer, std::size_t offset, std::size_t length,
+                          IoHandler handler) override
+    {
+        if (!buffer || offset > buffer->size() || length > buffer->size() - offset) {
+            handler(core::Status::error(core::ErrorCode::InvalidArgument,
+                                        "invalid asynchronous write buffer"), 0);
+            return;
+        }
+        stream_.async_write_some(boost::asio::buffer(buffer->data() + offset, length),
+            [handler = std::move(handler)](const boost::system::error_code& error,
+                                           std::size_t count) mutable {
+                handler(asio_status(error), count);
+            });
+    }
+
+    void close() noexcept override
+    {
+        boost::system::error_code ignored;
+        stream_.cancel(ignored);
+        stream_.close(ignored);
+    }
+
+private:
+#if defined(_WIN32)
+    boost::asio::windows::stream_handle stream_;
+#else
+    boost::asio::local::stream_protocol::socket stream_;
+#endif
+};
+
 } // namespace
+ 
+struct AsyncIoRuntime::Impl final {
+    using WorkGuard = boost::asio::executor_work_guard<
+        boost::asio::io_context::executor_type>;
+
+    boost::asio::io_context io;
+    std::unique_ptr<WorkGuard> work;
+    std::vector<std::jthread> threads;
+};
+
+AsyncIoRuntime::AsyncIoRuntime() : impl_(std::make_unique<Impl>()) {}
+
+AsyncIoRuntime::~AsyncIoRuntime()
+{
+    stop();
+}
+
+core::Status AsyncIoRuntime::start(std::size_t thread_count)
+{
+    if (!impl_ || thread_count == 0)
+        return core::Status::error(core::ErrorCode::InvalidArgument,
+                                   "I/O thread count must be positive");
+    if (!impl_->threads.empty())
+        return core::Status::error(core::ErrorCode::AlreadyExists,
+                                   "I/O runtime is already running");
+
+    impl_->io.restart();
+    impl_->work = std::make_unique<Impl::WorkGuard>(
+        boost::asio::make_work_guard(impl_->io));
+    try {
+        for (std::size_t index = 0; index < thread_count; ++index) {
+            impl_->threads.emplace_back([this](std::stop_token) {
+                impl_->io.run();
+            });
+        }
+    } catch (const std::system_error& error) {
+        stop();
+        return core::Status::error(core::ErrorCode::Internal,
+                                   "failed to start I/O runtime threads", error.code().value());
+    }
+    return core::Status::ok();
+}
+
+void AsyncIoRuntime::stop() noexcept
+{
+    if (!impl_)
+        return;
+    impl_->work.reset();
+    impl_->io.stop();
+    impl_->threads.clear();
+}
+
+bool AsyncIoRuntime::running() const noexcept
+{
+    return impl_ && !impl_->threads.empty();
+}
+
 struct LocalChannel::Impl {
 #if defined(_WIN32)
     HANDLE handle{INVALID_HANDLE_VALUE};
@@ -350,6 +483,37 @@ core::Status LocalChannel::receive(protocol::v1::Envelope& message, std::uint32_
         return core::Status::error(core::ErrorCode::Protocol, "invalid protobuf payload");
     return core::Status::ok();
 }
+ 
+core::Status LocalChannel::release_async_stream(
+    AsyncIoRuntime& runtime, std::shared_ptr<AsyncByteStream>& stream) &&
+{
+    if (!impl_ || !runtime.impl_ || !runtime.running() || !valid())
+        return core::Status::error(core::ErrorCode::InvalidArgument,
+                                   "channel and running I/O runtime are required");
+
+    auto async_stream = std::make_shared<AsioByteStream>(runtime.impl_->io);
+    boost::system::error_code error;
+#if defined(_WIN32)
+    const auto handle = std::exchange(impl_->handle, INVALID_HANDLE_VALUE);
+    async_stream->assign(handle, error);
+    if (error) {
+        impl_->handle = handle;
+        return core::Status::error(core::ErrorCode::Io, error.message(), error.value());
+    }
+#else
+    const auto descriptor = impl_->socket->release(error);
+    if (error)
+        return core::Status::error(core::ErrorCode::Io, error.message(), error.value());
+    async_stream->assign(boost::asio::local::stream_protocol(), descriptor, error);
+    if (error) {
+        (void)::close(descriptor);
+        return core::Status::error(core::ErrorCode::Io, error.message(), error.value());
+    }
+#endif
+    stream = std::move(async_stream);
+    return core::Status::ok();
+}
+
 bool LocalChannel::valid() const noexcept {
     if (!impl_) return false;
 #if defined(_WIN32)
