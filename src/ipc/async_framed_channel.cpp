@@ -62,9 +62,9 @@ struct AsyncFramedChannel::Impl final : std::enable_shared_from_this<Impl> {
 
     explicit Impl(std::shared_ptr<AsyncByteStream> value,
                   std::shared_ptr<AsyncTimerService> timer_service,
-                  std::size_t capacity)
+                  std::size_t capacity, std::size_t request_capacity)
         : stream(std::move(value)), timers(std::move(timer_service)),
-          max_queued_bytes(capacity)
+          max_queued_bytes(capacity), max_pending_requests(request_capacity)
     {
     }
 
@@ -327,6 +327,7 @@ struct AsyncFramedChannel::Impl final : std::enable_shared_from_this<Impl> {
     std::shared_ptr<AsyncByteStream> stream;
     std::shared_ptr<AsyncTimerService> timers;
     const std::size_t max_queued_bytes;
+    const std::size_t max_pending_requests;
     std::deque<PendingWrite> writes;
     std::unordered_map<std::uint64_t, PendingRequest> pending_requests;
     std::size_t queued_bytes{};
@@ -338,11 +339,12 @@ struct AsyncFramedChannel::Impl final : std::enable_shared_from_this<Impl> {
 
 AsyncFramedChannel::AsyncFramedChannel(std::shared_ptr<AsyncByteStream> stream,
                                        std::shared_ptr<AsyncTimerService> timers,
-                                       std::size_t max_queued_bytes)
+                                       std::size_t max_queued_bytes,
+                                       std::size_t max_pending_requests)
 {
-    if (stream && max_queued_bytes > 0)
+    if (stream && max_queued_bytes > 0 && max_pending_requests > 0)
         impl_ = std::make_shared<Impl>(std::move(stream), std::move(timers),
-                                      max_queued_bytes);
+                                      max_queued_bytes, max_pending_requests);
 }
 
 AsyncFramedChannel::~AsyncFramedChannel()
@@ -415,6 +417,9 @@ core::Status AsyncFramedChannel::async_request(
         if (impl_->pending_requests.contains(message_id))
             return core::Status::error(core::ErrorCode::AlreadyExists,
                                        "request message ID is already pending");
+        if (impl_->pending_requests.size() >= impl_->max_pending_requests)
+            return core::Status::error(core::ErrorCode::Backpressure,
+                                       "async pending request capacity exceeded");
         impl_->pending_requests.emplace(message_id, Impl::PendingRequest{0, std::move(handler)});
     }
 

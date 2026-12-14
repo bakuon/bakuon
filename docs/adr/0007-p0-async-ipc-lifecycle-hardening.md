@@ -21,3 +21,12 @@ This is a P0 lifecycle safety refinement, not the final control-strand architect
 ## Validation
 
 Each P0 commit is validated independently by the repository CI matrix. No platform is marked passing without its actual workflow result.
+
+## P0 bounded admission refinement
+
+The async framed session now enforces two independent limits:
+
+- Outbound serialized bytes remain bounded by the configured byte capacity.
+- In-flight request registrations are bounded by a configurable per-session count (default 256). Admission beyond either limit returns `ErrorCode::Backpressure`; it does not evict or overwrite an existing request.
+
+The regression suite verifies both admission limits and that closing a bounded session releases its pending request exactly once.
