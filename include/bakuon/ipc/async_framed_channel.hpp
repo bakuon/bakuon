@@ -12,6 +12,7 @@ namespace bakuon::ipc {
 
 class AsyncByteStream {
 public:
+    // Each initiated operation completes exactly once. close() cancels pending operations.
     using Buffer = std::shared_ptr<std::vector<std::byte>>;
     using ConstBuffer = std::shared_ptr<const std::vector<std::byte>>;
     using IoHandler = std::function<void(core::Status, std::size_t)>;
