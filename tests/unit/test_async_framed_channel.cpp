@@ -5,6 +5,8 @@
 #include <cstring>
 #include <iostream>
 #include <mutex>
+#include <chrono>
+#include <unordered_map>
 #include <utility>
 
 namespace {
@@ -100,6 +102,41 @@ private:
     IoHandler pending_read_;
 };
 
+class MemoryTimers final : public bakuon::ipc::AsyncTimerService {
+public:
+    [[nodiscard]] TimerId schedule_after(std::chrono::milliseconds, Handler handler) override
+    {
+        const auto id = next_id_++;
+        handlers_.emplace(id, std::move(handler));
+        return id;
+    }
+
+    void cancel(TimerId timer_id) noexcept override
+    {
+        handlers_.erase(timer_id);
+    }
+
+    [[nodiscard]] bool fire(TimerId timer_id)
+    {
+        const auto found = handlers_.find(timer_id);
+        if (found == handlers_.end())
+            return false;
+        auto handler = std::move(found->second);
+        handlers_.erase(found);
+        handler();
+        return true;
+    }
+
+    [[nodiscard]] TimerId latest_id() const noexcept
+    {
+        return next_id_ - 1U;
+    }
+
+private:
+    TimerId next_id_{1U};
+    std::unordered_map<TimerId, Handler> handlers_;
+};
+
 [[nodiscard]] std::vector<std::byte> make_frame(const bakuon::protocol::v1::Envelope& message)
 {
     const auto payload_size = message.ByteSizeLong();
@@ -122,7 +159,8 @@ int main()
     incoming.mutable_command()->set_kind(bakuon::protocol::v1::Command::PING);
     const auto input_frame = make_frame(incoming);
     auto stream = std::make_shared<MemoryStream>(input_frame);
-    auto channel = std::make_shared<bakuon::ipc::AsyncFramedChannel>(stream, nullptr, 4096U);
+    auto timers = std::make_shared<MemoryTimers>();
+    auto channel = std::make_shared<bakuon::ipc::AsyncFramedChannel>(stream, timers, 4096U);
 
     std::size_t received{};
     auto status = channel->start(
@@ -151,6 +189,54 @@ int main()
     });
     if (!status || !completed || stream->output() != make_frame(outgoing)) {
         std::cerr << "FAIL: serialized partial asynchronous writes\n";
+        return EXIT_FAILURE;
+    }
+
+    auto request = bakuon::ipc::make_envelope();
+    request.mutable_command()->set_kind(bakuon::protocol::v1::Command::PING);
+    bool request_completed{};
+    status = channel->async_request(
+        request, std::chrono::milliseconds{100},
+        [&request_completed](bakuon::core::Status result,
+                             bakuon::protocol::v1::Envelope response) {
+            request_completed = result && response.has_response();
+        });
+    if (!status) {
+        std::cerr << "FAIL: async request registration\n";
+        return EXIT_FAILURE;
+    }
+    auto response = bakuon::ipc::make_envelope();
+    response.set_correlation_id(request.message_id());
+    response.mutable_response()->set_code(bakuon::protocol::v1::Response::OK);
+    stream->feed(make_frame(response));
+    if (!request_completed) {
+        std::cerr << "FAIL: async response correlation\n";
+        return EXIT_FAILURE;
+    }
+
+    auto cancellable = bakuon::ipc::make_envelope();
+    cancellable.mutable_command()->set_kind(bakuon::protocol::v1::Command::PING);
+    bool cancelled{};
+    status = channel->async_request(
+        cancellable, std::chrono::milliseconds{100},
+        [&cancelled](bakuon::core::Status result, bakuon::protocol::v1::Envelope) {
+            cancelled = result.code == bakuon::core::ErrorCode::Cancelled;
+        });
+    if (!status || !channel->cancel_request(cancellable.message_id()) || !cancelled) {
+        std::cerr << "FAIL: async request cancellation\n";
+        return EXIT_FAILURE;
+    }
+
+    auto expiring = bakuon::ipc::make_envelope();
+    expiring.mutable_command()->set_kind(bakuon::protocol::v1::Command::PING);
+    bool timed_out{};
+    status = channel->async_request(
+        expiring, std::chrono::milliseconds{100},
+        [&timed_out](bakuon::core::Status result, bakuon::protocol::v1::Envelope) {
+            timed_out = result.code == bakuon::core::ErrorCode::Timeout;
+        });
+    if (!status || !timers->fire(timers->latest_id()) || !timed_out) {
+        std::cerr << "FAIL: async request deadline\n";
         return EXIT_FAILURE;
     }
 
