@@ -381,7 +381,6 @@ void AsyncIoRuntime::stop() noexcept
     if (impl_->timers)
         impl_->timers->shutdown();
     impl_->work.reset();
-    impl_->io.stop();
     impl_->threads.clear();
 }
 
