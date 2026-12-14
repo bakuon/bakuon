@@ -159,7 +159,7 @@ struct AsyncFramedChannel::Impl final : std::enable_shared_from_this<Impl> {
                 const auto correlation_id = message.correlation_id();
                 const bool matched = correlation_id != 0
                     && self->complete_request(correlation_id, core::Status::ok(),
-                                              std::move(message));
+                                              message);
                 if (!matched) {
                     MessageHandler handler;
                     {
