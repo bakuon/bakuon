@@ -293,6 +293,52 @@ int main()
         return EXIT_FAILURE;
     }
 
+    auto first_request = bakuon::ipc::make_envelope();
+    first_request.mutable_command()->set_kind(bakuon::protocol::v1::Command::PING);
+    auto second_request = bakuon::ipc::make_envelope();
+    second_request.mutable_command()->set_kind(bakuon::protocol::v1::Command::PING);
+    std::vector<std::uint64_t> completed_requests;
+    const auto record_completion = [&completed_requests](
+        std::uint64_t expected_id, bakuon::core::Status result,
+        bakuon::protocol::v1::Envelope response) {
+        if (result && response.correlation_id() == expected_id)
+            completed_requests.push_back(expected_id);
+    };
+    status = channel->async_request(
+        first_request, std::chrono::milliseconds{100},
+        [&record_completion, id = first_request.message_id()](
+            bakuon::core::Status result, bakuon::protocol::v1::Envelope response) {
+            record_completion(id, std::move(result), std::move(response));
+        });
+    if (!status) {
+        std::cerr << "FAIL: first concurrent request registration\\n";
+        return EXIT_FAILURE;
+    }
+    status = channel->async_request(
+        second_request, std::chrono::milliseconds{100},
+        [&record_completion, id = second_request.message_id()](
+            bakuon::core::Status result, bakuon::protocol::v1::Envelope response) {
+            record_completion(id, std::move(result), std::move(response));
+        });
+    if (!status) {
+        std::cerr << "FAIL: second concurrent request registration\\n";
+        return EXIT_FAILURE;
+    }
+    auto second_response = bakuon::ipc::make_envelope();
+    second_response.set_correlation_id(second_request.message_id());
+    second_response.mutable_response()->set_code(bakuon::protocol::v1::Response::OK);
+    stream->feed(make_frame(second_response));
+    auto first_response = bakuon::ipc::make_envelope();
+    first_response.set_correlation_id(first_request.message_id());
+    first_response.mutable_response()->set_code(bakuon::protocol::v1::Response::OK);
+    stream->feed(make_frame(first_response));
+    if (completed_requests.size() != 2U
+        || completed_requests[0] != second_request.message_id()
+        || completed_requests[1] != first_request.message_id()) {
+        std::cerr << "FAIL: concurrent requests were not correlated out of order\\n";
+        return EXIT_FAILURE;
+    }
+
     auto cancellable = bakuon::ipc::make_envelope();
     cancellable.mutable_command()->set_kind(bakuon::protocol::v1::Command::PING);
     bool cancelled{};
