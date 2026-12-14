@@ -32,6 +32,7 @@ public:
     [[nodiscard]] core::Status start(std::size_t thread_count);
     void stop() noexcept;
     [[nodiscard]] bool running() const noexcept;
+    [[nodiscard]] std::shared_ptr<AsyncTimerService> make_timer_service();
 
 private:
     struct Impl;
