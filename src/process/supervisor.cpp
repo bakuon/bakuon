@@ -65,6 +65,7 @@ Supervisor::~Supervisor()
 core::Status Supervisor::start(std::string_view worker_executable,
                                std::size_t worker_count)
 {
+    std::lock_guard lifecycle_lock(lifecycle_mutex_);
     {
         std::lock_guard lock(mutex_);
         if (running_ || !sessions_.empty())
@@ -364,6 +365,7 @@ core::Status Supervisor::ping(std::size_t index)
 
 core::Status Supervisor::stop()
 {
+    std::lock_guard lifecycle_lock(lifecycle_mutex_);
     std::vector<std::shared_ptr<ipc::AsyncFramedChannel>> channels;
     std::shared_ptr<ipc::AsyncTimerService> timers;
     ipc::AsyncTimerService::TimerId timer_id{};
@@ -457,11 +459,12 @@ core::Status Supervisor::stop()
             if (!wait_status && first_error)
                 first_error = std::move(wait_status);
         }
-        session->info.ready = false;
     }
 
     {
         std::lock_guard lock(mutex_);
+        for (auto& session : sessions_)
+            session->info.ready = false;
         for (auto& worker : workers_)
             worker.ready = false;
         sessions_.clear();

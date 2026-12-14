@@ -10,6 +10,9 @@
 #    include <windows.h>
 #elif defined(__APPLE__)
 #    include <TargetConditionals.h>
+#    include <unistd.h>
+#else
+#    include <unistd.h>
 #endif
 
 namespace bakuon::platform {

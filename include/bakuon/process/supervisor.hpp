@@ -52,6 +52,7 @@ private:
     static constexpr std::chrono::milliseconds kHeartbeatTimeout{1000};
 
     std::string runtime_id_;
+    std::mutex lifecycle_mutex_;
     mutable std::mutex mutex_;
     ipc::AsyncIoRuntime io_runtime_;
     std::shared_ptr<ipc::AsyncTimerService> timer_service_;
