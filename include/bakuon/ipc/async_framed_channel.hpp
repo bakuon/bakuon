@@ -4,11 +4,8 @@
 #include <bakuon/protocol/v1/control.pb.h>
 
 #include <cstddef>
-#include <cstdint>
 #include <functional>
 #include <memory>
-#include <span>
-#include <string>
 #include <vector>
 
 namespace bakuon::ipc {
@@ -27,7 +24,7 @@ public:
     virtual void close() noexcept = 0;
 };
 
-class AsyncFramedChannel final : public std::enable_shared_from_this<AsyncFramedChannel> {
+class AsyncFramedChannel final {
 public:
     using MessageHandler = std::function<void(core::Status,
                                                protocol::v1::Envelope)>;
@@ -39,6 +36,8 @@ public:
 
     AsyncFramedChannel(const AsyncFramedChannel&) = delete;
     AsyncFramedChannel& operator=(const AsyncFramedChannel&) = delete;
+    AsyncFramedChannel(AsyncFramedChannel&&) = delete;
+    AsyncFramedChannel& operator=(AsyncFramedChannel&&) = delete;
 
     [[nodiscard]] core::Status start(MessageHandler handler);
     [[nodiscard]] core::Status async_send(const protocol::v1::Envelope& message,
@@ -48,7 +47,7 @@ public:
 
 private:
     struct Impl;
-    std::unique_ptr<Impl> impl_;
+    std::shared_ptr<Impl> impl_;
 };
 
 } // namespace bakuon::ipc
