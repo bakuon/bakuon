@@ -4,8 +4,10 @@
 
 #include <chrono>
 #include <cstdlib>
+#include <future>
 #include <iostream>
 #include <thread>
+#include <vector>
 
 namespace {
 
@@ -74,10 +76,17 @@ int main(int argc, char** argv)
             return fail("periodic heartbeat was not observed for every worker");
     }
 
+    std::vector<std::future<bakuon::core::Status>> ping_results;
+    ping_results.reserve(worker_count);
     for (std::size_t index = 0; index < worker_count; ++index) {
-        status = runtime.ping(index);
+        ping_results.push_back(std::async(std::launch::async, [&runtime, index] {
+            return runtime.ping(index);
+        }));
+    }
+    for (auto& result : ping_results) {
+        status = result.get();
         if (!status)
-            return fail("worker Ping/Pong round trip failed");
+            return fail("concurrent worker Ping/Pong round trip failed");
     }
 
     status = runtime.stop();
