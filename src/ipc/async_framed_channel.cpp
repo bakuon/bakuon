@@ -5,6 +5,7 @@
 #include <deque>
 #include <limits>
 #include <mutex>
+#include <unordered_map>
 #include <utility>
 
 namespace bakuon::ipc {
@@ -54,8 +55,16 @@ struct AsyncFramedChannel::Impl final : std::enable_shared_from_this<Impl> {
         CompletionHandler completion;
     };
 
-    explicit Impl(std::shared_ptr<AsyncByteStream> value, std::size_t capacity)
-        : stream(std::move(value)), max_queued_bytes(capacity)
+    struct PendingRequest final {
+        AsyncTimerService::TimerId timer_id{};
+        RequestHandler handler;
+    };
+
+    explicit Impl(std::shared_ptr<AsyncByteStream> value,
+                  std::shared_ptr<AsyncTimerService> timer_service,
+                  std::size_t capacity)
+        : stream(std::move(value)), timers(std::move(timer_service)),
+          max_queued_bytes(capacity)
     {
     }
 
@@ -147,16 +156,25 @@ struct AsyncFramedChannel::Impl final : std::enable_shared_from_this<Impl> {
                         core::ErrorCode::Protocol, "invalid protobuf payload"));
                     return;
                 }
-                MessageHandler handler;
-                {
+                const auto correlation_id = message.correlation_id();
+                const bool matched = correlation_id != 0
+                    && self->complete_request(correlation_id, core::Status::ok(),
+                                              std::move(message));
+                if (!matched) {
+                    MessageHandler handler;
+                    {
+                        std::lock_guard lock(self->mutex);
+                        if (!self->open)
+                            return;
+                        handler = self->message_handler;
+                        self->read_active = false;
+                    }
+                    if (handler)
+                        handler(core::Status::ok(), std::move(message));
+                } else {
                     std::lock_guard lock(self->mutex);
-                    if (!self->open)
-                        return;
-                    handler = self->message_handler;
                     self->read_active = false;
                 }
-                if (handler)
-                    handler(core::Status::ok(), std::move(message));
                 self->begin_read();
             }
         });
@@ -175,6 +193,7 @@ struct AsyncFramedChannel::Impl final : std::enable_shared_from_this<Impl> {
         }
         stream->close();
         fail_writes(status);
+        fail_pending(status);
         if (handler)
             handler(std::move(status), {});
     }
@@ -237,6 +256,51 @@ struct AsyncFramedChannel::Impl final : std::enable_shared_from_this<Impl> {
         begin_write();
     }
 
+    [[nodiscard]] bool complete_request(std::uint64_t message_id, core::Status status,
+                                         protocol::v1::Envelope response)
+    {
+        RequestHandler handler;
+        AsyncTimerService::TimerId timer_id{};
+        {
+            std::lock_guard lock(mutex);
+            const auto found = pending_requests.find(message_id);
+            if (found == pending_requests.end())
+                return false;
+            handler = std::move(found->second.handler);
+            timer_id = found->second.timer_id;
+            pending_requests.erase(found);
+        }
+        if (timer_id != 0 && timers)
+            timers->cancel(timer_id);
+        if (handler)
+            handler(std::move(status), std::move(response));
+        return true;
+    }
+
+    void fail_pending(const core::Status& status)
+    {
+        struct FailedRequest final {
+            AsyncTimerService::TimerId timer_id{};
+            RequestHandler handler;
+        };
+        std::vector<FailedRequest> failed;
+        {
+            std::lock_guard lock(mutex);
+            failed.reserve(pending_requests.size());
+            for (auto& [id, request] : pending_requests) {
+                (void)id;
+                failed.push_back({request.timer_id, std::move(request.handler)});
+            }
+            pending_requests.clear();
+        }
+        for (auto& request : failed) {
+            if (request.timer_id != 0 && timers)
+                timers->cancel(request.timer_id);
+            if (request.handler)
+                request.handler(status, {});
+        }
+    }
+
     void fail_writes(const core::Status& status)
     {
         std::vector<CompletionHandler> completions;
@@ -256,8 +320,10 @@ struct AsyncFramedChannel::Impl final : std::enable_shared_from_this<Impl> {
 
     mutable std::mutex mutex;
     std::shared_ptr<AsyncByteStream> stream;
+    std::shared_ptr<AsyncTimerService> timers;
     const std::size_t max_queued_bytes;
     std::deque<PendingWrite> writes;
+    std::unordered_map<std::uint64_t, PendingRequest> pending_requests;
     std::size_t queued_bytes{};
     bool open{true};
     bool read_active{};
@@ -266,10 +332,12 @@ struct AsyncFramedChannel::Impl final : std::enable_shared_from_this<Impl> {
 };
 
 AsyncFramedChannel::AsyncFramedChannel(std::shared_ptr<AsyncByteStream> stream,
+                                       std::shared_ptr<AsyncTimerService> timers,
                                        std::size_t max_queued_bytes)
 {
     if (stream && max_queued_bytes > 0)
-        impl_ = std::make_shared<Impl>(std::move(stream), max_queued_bytes);
+        impl_ = std::make_shared<Impl>(std::move(stream), std::move(timers),
+                                      max_queued_bytes);
 }
 
 AsyncFramedChannel::~AsyncFramedChannel()
@@ -321,6 +389,84 @@ core::Status AsyncFramedChannel::async_send(const protocol::v1::Envelope& messag
     }
     if (start_write)
         impl_->begin_write();
+    return core::Status::ok();
+}
+
+core::Status AsyncFramedChannel::async_request(
+    const protocol::v1::Envelope& request, std::chrono::milliseconds timeout,
+    RequestHandler handler)
+{
+    if (!impl_ || !impl_->timers || !handler || request.message_id() == 0
+        || timeout.count() <= 0) {
+        return core::Status::error(core::ErrorCode::InvalidArgument,
+                                   "async request requires a timer, ID, handler and positive timeout");
+    }
+
+    const auto message_id = request.message_id();
+    {
+        std::lock_guard lock(impl_->mutex);
+        if (!impl_->open)
+            return core::Status::error(core::ErrorCode::NotFound, "channel is closed");
+        if (impl_->pending_requests.contains(message_id))
+            return core::Status::error(core::ErrorCode::AlreadyExists,
+                                       "request message ID is already pending");
+        impl_->pending_requests.emplace(message_id, Impl::PendingRequest{0, std::move(handler)});
+    }
+
+    const auto weak = std::weak_ptr<Impl>{impl_};
+    const auto timer_id = impl_->timers->schedule_after(timeout, [weak, message_id] {
+        if (const auto self = weak.lock()) {
+            (void)self->complete_request(
+                message_id,
+                core::Status::error(core::ErrorCode::Timeout, "IPC request timed out"), {});
+        }
+    });
+    if (timer_id == 0) {
+        (void)impl_->complete_request(
+            message_id,
+            core::Status::error(core::ErrorCode::Internal, "failed to schedule request deadline"), {});
+        return core::Status::error(core::ErrorCode::Internal,
+                                   "failed to schedule request deadline");
+    }
+
+    bool pending{};
+    {
+        std::lock_guard lock(impl_->mutex);
+        const auto found = impl_->pending_requests.find(message_id);
+        if (found != impl_->pending_requests.end()) {
+            found->second.timer_id = timer_id;
+            pending = true;
+        }
+    }
+    if (!pending) {
+        impl_->timers->cancel(timer_id);
+        return core::Status::ok();
+    }
+
+    const auto send_status = async_send(request, [weak, message_id](core::Status status) {
+        if (!status) {
+            if (const auto self = weak.lock())
+                (void)self->complete_request(message_id, std::move(status), {});
+        }
+    });
+    if (!send_status) {
+        (void)impl_->complete_request(message_id, send_status, {});
+        return send_status;
+    }
+    return core::Status::ok();
+}
+
+core::Status AsyncFramedChannel::cancel_request(std::uint64_t message_id)
+{
+    if (!impl_ || message_id == 0)
+        return core::Status::error(core::ErrorCode::InvalidArgument,
+                                   "request message ID is invalid");
+    if (!impl_->complete_request(
+            message_id,
+            core::Status::error(core::ErrorCode::Cancelled, "IPC request cancelled"), {})) {
+        return core::Status::error(core::ErrorCode::NotFound,
+                                   "pending IPC request was not found");
+    }
     return core::Status::ok();
 }
 
