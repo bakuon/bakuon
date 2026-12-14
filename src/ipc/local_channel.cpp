@@ -10,9 +10,11 @@
 #include <unordered_map>
 #include <utility>
 #include <vector>
-#include <boost/asio.hpp>
 #if defined(_WIN32)
 #    define NOMINMAX
+#endif
+#include <boost/asio.hpp>
+#if defined(_WIN32)
 #    include <windows.h>
 #    include <boost/asio/windows/stream_handle.hpp>
 #else
@@ -258,24 +260,24 @@ public:
             if (!active_)
                 return 0;
             timers_.emplace(id, timer);
-        }
-        const auto weak = weak_from_this();
-        timer->async_wait([weak, id, handler = std::move(handler)](
-                              const boost::system::error_code& error) mutable {
-            if (const auto self = weak.lock()) {
-                bool invoke{};
-                {
-                    std::lock_guard lock(self->mutex_);
-                    const auto found = self->timers_.find(id);
-                    if (found != self->timers_.end()) {
-                        self->timers_.erase(found);
-                        invoke = !error && self->active_;
+            const auto weak = weak_from_this();
+            timer->async_wait([weak, id, handler = std::move(handler)](
+                                  const boost::system::error_code& error) mutable {
+                if (const auto self = weak.lock()) {
+                    bool invoke{};
+                    {
+                        std::lock_guard timer_lock(self->mutex_);
+                        const auto found = self->timers_.find(id);
+                        if (found != self->timers_.end()) {
+                            self->timers_.erase(found);
+                            invoke = !error && self->active_;
+                        }
                     }
+                    if (invoke)
+                        handler();
                 }
-                if (invoke)
-                    handler();
-            }
-        });
+            });
+        }
         return id;
     }
 
