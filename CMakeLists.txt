@@ -114,6 +114,10 @@ if(BAKUON_BUILD_TESTS)
     )
     add_test(NAME bakuon.unit COMMAND bakuon-tests)
 
+    add_executable(bakuon-async-ipc-tests tests/unit/test_async_framed_channel.cpp)
+    target_link_libraries(bakuon-async-ipc-tests PRIVATE bakuon::ipc bakuon::warnings)
+    add_test(NAME bakuon.async_ipc COMMAND bakuon-async-ipc-tests)
+
     add_executable(bakuon-control-integration tests/integration/test_control_runtime.cpp)
     target_link_libraries(
         bakuon-control-integration
