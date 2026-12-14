@@ -2,6 +2,7 @@
 #include <bakuon/platform/platform.hpp>
 
 #include "local_channel_backend.hpp"
+#include "framing.hpp"
 
 #include <atomic>
 #include <mutex>
@@ -14,9 +15,6 @@
 #include <boost/asio.hpp>
 
 namespace bakuon::ipc {
-
-core::Status encode_frame(const protocol::v1::Envelope&, std::string&);
-std::uint32_t decode_frame_size(const unsigned char*);
 
 class AsioTimerServiceImpl final
     : public AsyncTimerService,

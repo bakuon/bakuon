@@ -1,4 +1,5 @@
 #include "local_channel_backend.hpp"
+#include "framing.hpp"
 
 #include <algorithm>
 #include <cerrno>
@@ -85,7 +86,7 @@ using Deadline = std::chrono::steady_clock::time_point;
         if (errno == EINTR)
             continue;
         if (errno == EAGAIN || errno == EWOULDBLOCK) {
-            const auto events = writing ? POLLOUT : POLLIN;
+            const auto events = static_cast<short>(writing ? POLLOUT : POLLIN);
             auto status = wait_descriptor(descriptor, events, remaining_until(deadline));
             if (!status)
                 return status;

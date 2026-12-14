@@ -1,36 +1,32 @@
-#include <bakuon/ipc/local_channel.hpp>
-
-#include <array>
-#include <cstring>
+#include "framing.hpp"
 
 namespace bakuon::ipc {
 
-core::Status encode_frame(const protocol::v1::Envelope& msg, std::string& out)
+core::Status encode_frame(const protocol::v1::Envelope& message, std::string& output)
 {
-    const auto n = msg.ByteSizeLong();
-    if (n > 4U * 1024U * 1024U)
+    const auto size = message.ByteSizeLong();
+    if (size > kMaxMessageBytes)
         return core::Status::error(core::ErrorCode::Protocol, "message exceeds maximum");
-    out.resize(4 + n);
-    const auto v = static_cast<std::uint32_t>(n);
-    out[0]       = static_cast<char>((v >> 24U) & 255U); // 0xffU
-    out[1]       = static_cast<char>((v >> 16U) & 255U);
-    out[2]       = static_cast<char>((v >> 8U) & 255U);
-    out[3]       = static_cast<char>(v & 255U);
-    // if (!msg.SerializeToString(&out))
-    // throw std::runtime_error("protobuf serialization failed");
-    if (!msg.SerializeToArray(out.data() + 4, static_cast<int>(n)))
+
+    output.resize(4U + size);
+    const auto value = static_cast<std::uint32_t>(size);
+    output[0] = static_cast<char>((value >> 24U) & 0xFFU);
+    output[1] = static_cast<char>((value >> 16U) & 0xFFU);
+    output[2] = static_cast<char>((value >> 8U) & 0xFFU);
+    output[3] = static_cast<char>(value & 0xFFU);
+
+    if (!message.SerializeToArray(output.data() + 4, static_cast<int>(size)))
         return core::Status::error(core::ErrorCode::Protocol, "protobuf serialization failed");
+
     return core::Status::ok();
 }
 
-std::uint32_t decode_frame_size(const unsigned char* p)
+std::uint32_t decode_frame_size(const unsigned char* data) noexcept
 {
-    return (static_cast<std::uint32_t>(p[0]) << 24) | (static_cast<std::uint32_t>(p[1]) << 16)
-           | (static_cast<std::uint32_t>(p[2]) << 8) | p[3];
-}
-
-void write_exact()
-{
+    return (static_cast<std::uint32_t>(data[0]) << 24U)
+         | (static_cast<std::uint32_t>(data[1]) << 16U)
+         | (static_cast<std::uint32_t>(data[2]) << 8U)
+         | static_cast<std::uint32_t>(data[3]);
 }
 
 } // namespace bakuon::ipc
