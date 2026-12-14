@@ -1,5 +1,6 @@
 #define NOMINMAX
 #include "local_channel_backend.hpp"
+#include "framing.hpp"
 
 #include <algorithm>
 #include <chrono>

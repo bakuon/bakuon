@@ -21,7 +21,7 @@ jobs:
             compiler: clang
           - os: windows-2022
             compiler: msvc
-          - os: macos-14
+          - os: macos-15
             compiler: apple-clang
     runs-on: ${{ matrix.os }}
     steps:
