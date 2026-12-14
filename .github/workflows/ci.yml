@@ -44,13 +44,13 @@ jobs:
         if: steps.conan-cache.outputs.cache-hit == 'true'
         run: conan cache restore conan_cache.tgz
       - name: Detect Conan profile
-        run: |
+        run: >
           conan profile detect --force
       - name: Install dependency graph
-        run: |
-          conan install . -of build/conan --build=missing \
-          -s build_type=Debug \
-          -s compiler.cppstd=20 \
+        run: >
+          conan install . -of build/conan --build=missing
+          -s build_type=Debug
+          -s compiler.cppstd=20
           -c tools.cmake.cmaketoolchain:generator=Ninja
       - name: Export Conan cache
         if: steps.conan-cache.outputs.cache-hit != 'true'
