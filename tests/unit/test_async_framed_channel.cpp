@@ -1,8 +1,11 @@
 #include <bakuon/ipc/async_framed_channel.hpp>
+#include <bakuon/ipc/local_channel.hpp>
+#include <bakuon/platform/endpoint.hpp>
 
 #include <algorithm>
 #include <cstdlib>
 #include <cstring>
+#include <future>
 #include <iostream>
 #include <mutex>
 #include <chrono>
@@ -153,6 +156,64 @@ private:
 
 } // namespace
 
+[[nodiscard]] bool test_native_async_stream()
+{
+    using namespace std::chrono_literals;
+
+    bakuon::ipc::AsyncIoRuntime runtime;
+    if (!runtime.start(1U))
+        return false;
+
+    bakuon::ipc::LocalChannel listener;
+    bakuon::ipc::LocalChannel client;
+    bakuon::ipc::LocalChannel accepted;
+    const auto endpoint = bakuon::platform::make_local_endpoint();
+    if (!listener.listen(endpoint) || !client.connect(endpoint, 1s)
+        || !listener.accept(accepted, 1s))
+        return false;
+
+    std::shared_ptr<bakuon::ipc::AsyncByteStream> stream;
+    auto status = std::move(accepted).release_async_stream(runtime, stream);
+    if (!status || !stream)
+        return false;
+
+    auto channel = std::make_shared<bakuon::ipc::AsyncFramedChannel>(stream, nullptr, 4096U);
+    std::promise<bool> received;
+    auto received_future = received.get_future();
+    status = channel->start([&received](bakuon::core::Status result,
+                                        bakuon::protocol::v1::Envelope message) {
+        received.set_value(result && message.has_command()
+                           && message.command().kind() == bakuon::protocol::v1::Command::PING);
+    });
+    if (!status)
+        return false;
+
+    auto request = bakuon::ipc::make_envelope();
+    request.mutable_command()->set_kind(bakuon::protocol::v1::Command::PING);
+    if (!client.send(request, 1s)
+        || received_future.wait_for(2s) != std::future_status::ready
+        || !received_future.get())
+        return false;
+
+    auto response = bakuon::ipc::make_envelope();
+    response.mutable_response()->set_code(bakuon::protocol::v1::Response::OK);
+    std::promise<bool> written;
+    auto written_future = written.get_future();
+    status = channel->async_send(response, [&written](bakuon::core::Status result) {
+        written.set_value(static_cast<bool>(result));
+    });
+    if (!status || written_future.wait_for(2s) != std::future_status::ready
+        || !written_future.get())
+        return false;
+
+    bakuon::protocol::v1::Envelope received_response;
+    status = client.receive(received_response, bakuon::ipc::kMaxMessageBytes, 1s);
+    channel->close();
+    runtime.stop();
+    return status && received_response.has_response()
+        && received_response.response().code() == bakuon::protocol::v1::Response::OK;
+}
+
 int main()
 {
     auto incoming = bakuon::ipc::make_envelope();
@@ -243,6 +304,11 @@ int main()
     channel->close();
     if (channel->is_open()) {
         std::cerr << "FAIL: asynchronous channel close\n";
+        return EXIT_FAILURE;
+    }
+
+    if (!test_native_async_stream()) {
+        std::cerr << "FAIL: native Asio byte stream handoff\\n";
         return EXIT_FAILURE;
     }
 
