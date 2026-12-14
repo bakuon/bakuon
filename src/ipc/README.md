@@ -4,21 +4,23 @@
 
 有三个值得考虑的方案：
 
-| 方案 | 优势 | 不足 | 定位 |
-| 自研 Native IPC | 可控、轻量、性能好 | 需要维护平台适配 | 最推荐 |
-| Qt IPC | 跨平台、开发方便 | Qt 依赖较重 | Qt 前端项目 |
-| Boost.Interprocess | 共享内存和同步设施成熟 | 不覆盖 GPU 资源管理 | 基础设施 |
+| 方案               | 优势                   | 不足                | 定位        |
+| ------------------ | ---------------------- | ------------------- | ----------- |
+| 自研 Native IPC    | 可控、轻量、性能好     | 需要维护平台适配    | 最推荐      |
+| Qt IPC             | 跨平台、开发方便       | Qt 依赖较重         | Qt 前端项目 |
+| Boost.Interprocess | 共享内存和同步设施成熟 | 不覆盖 GPU 资源管理 | 基础设施    |
 
 ## 方案 A：自研 IPC（首选）
 
 底层实现：
 
-| 功能 | Windows | Linux | macOS |
-| 控制通道 | Named Pipe | Unix Socket | Unix Socket |
-| 共享内存 | File Mapping | memfd + mmap | mmap |
-| Handle 传递 | DuplicateHandle | SCM_RIGHTS | Mach / XPC 相关机制 |
-| 通知 | Event / Semaphore | eventfd / futex | Dispatch / Semaphore |
-| 进程管理 | CreateProcess | posix_spawn	posix_spawn |
+| 功能        | Windows           | Linux                   | macOS                |
+| ----------- | ----------------- | ----------------------- | -------------------- |
+| 控制通道    | Named Pipe        | Unix Socket             | Unix Socket          |
+| 共享内存    | File Mapping      | memfd + mmap            | mmap                 |
+| Handle 传递 | DuplicateHandle   | SCM_RIGHTS              | Mach / XPC 相关机制  |
+| 通知        | Event / Semaphore | eventfd / futex         | Dispatch / Semaphore |
+| 进程管理    | CreateProcess     | posix_spawn	posix_spawn |
 
 优点是没有大型框架依赖，可以完全按照自己的性能要求设计。
 
@@ -50,20 +52,21 @@ Qt 官方 IPC 文档：[Qt IPC Overview](https://doc.qt.io/qt-6/zh/ipc-overview.
 
 适合长期维护、性能敏感、插件生态复杂的桌面应用。
 
-| 模块 | 技术 |
-| 语言 | C++20 |
-| 构建 | CMake + Ninja |
-| IPC | Native Socket / Pipe |
-| Shared Memory | Native mmap / File Mapping |
-| 数据队列 | 自研 SPSC / MPSC |
-| 序列化 | Protobuf + Glaze |
-| 渲染 | D3D12 / Vulkan / Metal |
-| GPU 共享 | Shared Heap / External Memory / IOSurface |
-| 进程管理 | Native Process API |
-| 日志 | spdlog |
-| 性能分析 | Tracy |
-| 单元测试 | GoogleTest / Catch2 |
-| 依赖管理 | vcpkg / Conan |
+| 模块          | 技术                                      |
+| ------------- | ----------------------------------------- |
+| 语言          | C++20                                     |
+| 构建          | CMake + Ninja                             |
+| IPC           | Native Socket / Pipe                      |
+| Shared Memory | Native mmap / File Mapping                |
+| 数据队列      | 自研 SPSC / MPSC                          |
+| 序列化        | Protobuf + Glaze                          |
+| 渲染          | D3D12 / Vulkan / Metal                    |
+| GPU 共享      | Shared Heap / External Memory / IOSurface |
+| 进程管理      | Native Process API                        |
+| 日志          | spdlog                                    |
+| 性能分析      | Tracy                                     |
+| 单元测试      | GoogleTest / Catch2                       |
+| 依赖管理      | vcpkg / Conan                             |
 
 > 特点：核心基础设施自研，平台相关代码集中在 Backend 层。
 
@@ -73,16 +76,17 @@ Qt 官方 IPC 文档：[Qt IPC Overview](https://doc.qt.io/qt-6/zh/ipc-overview.
 
 适合希望缩短开发周期，同时具备复杂 GUI 的项目。
 
-| 模块 | 技术 |
-| 语言 | C++20 |
-| GUI | Qt 6 |
-| IPC | Qt LocalSocket + Boost |
-| Shared Memory | Boost.Interprocess |
-| 序列化 | Protobuf |
-| 渲染 | Vulkan / D3D12 / Metal |
-| GPU 共享 | Native API |
-| 进程管理 | QProcess / Native |
-| 日志 | spdlog |
+| 模块          | 技术                   |
+| ------------- | ---------------------- |
+| 语言          | C++20                  |
+| GUI           | Qt 6                   |
+| IPC           | Qt LocalSocket + Boost |
+| Shared Memory | Boost.Interprocess     |
+| 序列化        | Protobuf               |
+| 渲染          | Vulkan / D3D12 / Metal |
+| GPU 共享      | Native API             |
+| 进程管理      | QProcess / Native      |
+| 日志          | spdlog                 |
 
 > 特点：GUI 和基础 IPC 开发快，但需要避免 Qt 与 Boost 形成两套重复的资源管理体系。
 
@@ -92,16 +96,17 @@ Qt 官方 IPC 文档：[Qt IPC Overview](https://doc.qt.io/qt-6/zh/ipc-overview.
 
 适合更重视跨平台 GPU 计算和异构任务调度的系统。
 
-| 模块 | 技术 |
-| 语言 | C++20 |
-| IPC | Native IPC |
-| Shared Memory | Native mmap |
-| 序列化 | Protobuf |
-| GPU | Vulkan / CUDA / Metal |
-| 渲染辅助 | bgfx 或自研抽象层 |
-| 任务调度 | 自研 Task Scheduler |
-| 插件 | 独立进程 |
-| 监控 | Tracy |
+| 模块          | 技术                  |
+| ------------- | --------------------- |
+| 语言          | C++20                 |
+| IPC           | Native IPC            |
+| Shared Memory | Native mmap           |
+| 序列化        | Protobuf              |
+| GPU           | Vulkan / CUDA / Metal |
+| 渲染辅助      | bgfx 或自研抽象层     |
+| 任务调度      | 自研 Task Scheduler   |
+| 插件          | 独立进程              |
+| 监控          | Tracy                 |
 
 > 特点：适合异构计算，但 GPU 资源跨进程共享仍然需要自行实现。
 
@@ -114,10 +119,11 @@ Qt 官方 IPC 文档：[Qt IPC Overview](https://doc.qt.io/qt-6/zh/ipc-overview.
 
 建议定义三种传输模式：
 
-| 模式 | 数据流 | 适用场景 |
-| CPU Zero-copy | Shared Memory → Consumer | 点云、波形、顶点数据 |
+| 模式          | 数据流                             | 适用场景                |
+| ------------- | ---------------------------------- | ----------------------- |
+| CPU Zero-copy | Shared Memory → Consumer           | 点云、波形、顶点数据    |
 | GPU Zero-copy | GPU Shared Resource → Consumer GPU | 视频、Texture、渲染结果 |
-| Hybrid | Shared Memory → GPU Upload | CPU 计算结果上传 GPU |
+| Hybrid        | Shared Memory → GPU Upload         | CPU 计算结果上传 GPU    |
 
 > GPU Zero-copy 的前提是底层设备和驱动支持相应的共享方式。不要把 CPU mmap 直接等同于 GPU 零拷贝。
 
@@ -219,21 +225,22 @@ FREE
 
 # 建议与实施优先级
 
-| 技术领域 | 最终选择 |
-| 开发语言 | C++20 |
-| GUI | Qt 6（可选） |
-| 控制 IPC | Native Socket / Named Pipe |
-| 命令事件 | Protobuf |
-| 配置与调试序列化 | Glaze |
-| CPU 共享内存 | Native mmap / File Mapping |
-| 共享内存管理 | *自研* Buffer Pool |
-| 数据队列 | *自研* SPSC / MPSC |
-| GPU 资源共享 | D3D12 / Vulkan / Metal 原生实现 |
-| 插件系统 | 独立进程 + Protobuf |
-| 进程管理 | Supervisor |
-| 日志 | spdlog |
-| Profiling | Tracy |
-| 构建系统 | CMake + Ninja |
-| 包管理 | vcpkg / conan |
+| 技术领域         | 最终选择                        |
+| ---------------- | ------------------------------- |
+| 开发语言         | C++20                           |
+| GUI              | Qt 6（可选）                    |
+| 控制 IPC         | Native Socket / Named Pipe      |
+| 命令事件         | Protobuf                        |
+| 配置与调试序列化 | Glaze                           |
+| CPU 共享内存     | Native mmap / File Mapping      |
+| 共享内存管理     | *自研* Buffer Pool              |
+| 数据队列         | *自研* SPSC / MPSC              |
+| GPU 资源共享     | D3D12 / Vulkan / Metal 原生实现 |
+| 插件系统         | 独立进程 + Protobuf             |
+| 进程管理         | Supervisor                      |
+| 日志             | spdlog                          |
+| Profiling        | Tracy                           |
+| 构建系统         | CMake + Ninja                   |
+| 包管理           | vcpkg / conan                   |
 
 **特别注意 macOS 的 GPU 资源共享设计**: Apple 官方提供 IOSurface 跨进程图像共享，以及 Metal Shared Texture 和 Shared Event 机制。它们是这个平台值得优先研究的原生方案。

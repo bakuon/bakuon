@@ -4,21 +4,23 @@
 
 ## 渲染后端
 
-| 技术   | 定位  |
+| 技术   | 定位                       |
+| ------ | -------------------------- |
 | Vulkan | Windows/Linux 通用渲染后端 |
-| D3D12  | Windows 原生高性能后端 |
-| Metal  | macOS 原生后端 |
-| OpenGL | 仅作为可选兼容后端 |
+| D3D12  | Windows 原生高性能后端     |
+| Metal  | macOS 原生后端             |
+| OpenGL | 仅作为可选兼容后端         |
 
 
 ## 计算后端
 
-| 技术 | 定位 |
-| CPU | 通用计算 |
-| Vulkan Compute | 跨平台 GPU Compute |
-| CUDA | NVIDIA 专用计算加速 |
-| DirectML | Windows ML/部分 GPU 计算场景 |
-| Metal Compute | macOS GPU 计算 |
+| 技术           | 定位                         |
+| -------------- | ---------------------------- |
+| CPU            | 通用计算                     |
+| Vulkan Compute | 跨平台 GPU Compute           |
+| CUDA           | NVIDIA 专用计算加速          |
+| DirectML       | Windows ML/部分 GPU 计算场景 |
+| Metal Compute  | macOS GPU 计算               |
 
 建议设计两个接口：
 
