@@ -388,6 +388,46 @@ int main()
         return EXIT_FAILURE;
     }
 
+
+    auto capacity_stream = std::make_shared<MemoryStream>(std::vector<std::byte>{});
+    auto capacity_timers = std::make_shared<MemoryTimers>();
+    auto capacity_channel = std::make_shared<bakuon::ipc::AsyncFramedChannel>(
+        capacity_stream, capacity_timers, 4096U, 1U);
+    auto capacity_first = bakuon::ipc::make_envelope();
+    capacity_first.mutable_command()->set_kind(bakuon::protocol::v1::Command::PING);
+    bool capacity_first_cancelled{};
+    status = capacity_channel->async_request(
+        capacity_first, std::chrono::milliseconds{100},
+        [&capacity_first_cancelled](bakuon::core::Status result,
+                                    bakuon::protocol::v1::Envelope) {
+            capacity_first_cancelled = result.code == bakuon::core::ErrorCode::Cancelled;
+        });
+    auto capacity_second = bakuon::ipc::make_envelope();
+    capacity_second.mutable_command()->set_kind(bakuon::protocol::v1::Command::PING);
+    const auto capacity_status = capacity_channel->async_request(
+        capacity_second, std::chrono::milliseconds{100},
+        [](bakuon::core::Status, bakuon::protocol::v1::Envelope) {});
+    if (!status || capacity_status.code != bakuon::core::ErrorCode::Backpressure) {
+        std::cerr << "FAIL: pending request capacity was not enforced\\n";
+        return EXIT_FAILURE;
+    }
+    capacity_channel->close();
+    if (!capacity_first_cancelled) {
+        std::cerr << "FAIL: bounded pending request was not released on close\\n";
+        return EXIT_FAILURE;
+    }
+
+    auto byte_capacity_channel = std::make_shared<bakuon::ipc::AsyncFramedChannel>(
+        std::make_shared<MemoryStream>(std::vector<std::byte>{}),
+        std::make_shared<MemoryTimers>(), 4U);
+    const auto byte_capacity_status = byte_capacity_channel->async_send(
+        outgoing, [](bakuon::core::Status) {});
+    if (byte_capacity_status.code != bakuon::core::ErrorCode::Backpressure) {
+        std::cerr << "FAIL: outbound byte capacity was not enforced\\n";
+        return EXIT_FAILURE;
+    }
+    byte_capacity_channel->close();
+
     if (!test_native_async_stream()) {
         std::cerr << "FAIL: native Asio byte stream handoff\\n";
         return EXIT_FAILURE;

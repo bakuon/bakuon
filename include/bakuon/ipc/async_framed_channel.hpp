@@ -49,7 +49,8 @@ public:
 
     explicit AsyncFramedChannel(std::shared_ptr<AsyncByteStream> stream,
                                 std::shared_ptr<AsyncTimerService> timers = {},
-                                std::size_t max_queued_bytes = 8U * 1024U * 1024U);
+                                std::size_t max_queued_bytes = 8U * 1024U * 1024U,
+                                std::size_t max_pending_requests = 256U);
     ~AsyncFramedChannel();
 
     AsyncFramedChannel(const AsyncFramedChannel&) = delete;
