@@ -8,6 +8,16 @@
 #include <iostream>
 #include <thread>
 #include <vector>
+#include <memory>
+
+#if defined(_WIN32)
+#    define NOMINMAX
+#    include <windows.h>
+#else
+#    include <csignal>
+#    include <sys/types.h>
+#    include <unistd.h>
+#endif
 
 namespace {
 
@@ -42,6 +52,32 @@ bool test_receive_timeout()
     const auto status = accepted.receive(message, bakuon::ipc::kMaxMessageBytes,
                                          std::chrono::milliseconds{100});
     return status.code == bakuon::core::ErrorCode::Timeout;
+}
+
+
+bool terminate_worker(unsigned long pid)
+{
+#if defined(_WIN32)
+    using ProcessHandle = std::unique_ptr<void, decltype(&CloseHandle)>;
+    ProcessHandle process(OpenProcess(PROCESS_TERMINATE, FALSE, static_cast<DWORD>(pid)),
+                          &CloseHandle);
+    return process && TerminateProcess(process.get(), 1) != FALSE;
+#else
+    return ::kill(static_cast<pid_t>(pid), SIGKILL) == 0;
+#endif
+}
+
+bool wait_until_worker_unready(bakuon::supervisor::Supervisor& runtime,
+                               std::size_t index)
+{
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds{3};
+    while (std::chrono::steady_clock::now() < deadline) {
+        const auto workers = runtime.workers();
+        if (index < workers.size() && !workers[index].ready)
+            return true;
+        std::this_thread::sleep_for(std::chrono::milliseconds{50});
+    }
+    return false;
 }
 
 } // namespace
@@ -93,9 +129,16 @@ int main(int argc, char** argv)
         }
     }
 
-    status = runtime.stop();
-    if (!status)
-        return fail("graceful shutdown of all workers failed");
+    if (!terminate_worker(workers.front().pid)
+        || !wait_until_worker_unready(runtime, 0U))
+        return fail("worker process exit was not detected by the supervisor");
+
+    auto first_stop = std::async(std::launch::async, [&runtime] { return runtime.stop(); });
+    auto second_stop = std::async(std::launch::async, [&runtime] { return runtime.stop(); });
+    status = first_stop.get();
+    const auto concurrent_stop_status = second_stop.get();
+    if (!status || !concurrent_stop_status)
+        return fail("concurrent idempotent supervisor shutdown failed");
 
     workers = runtime.workers();
     for (const auto& worker : workers) {
