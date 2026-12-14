@@ -1,0 +1,23 @@
+# ADR 0007: P0 Async IPC Lifecycle Hardening
+
+- Status: Accepted
+- Date: 2026-12-15
+- Depends on: ADR 0005
+
+## Context
+
+The first asynchronous IPC vertical slice has independent I/O callbacks and public synchronous lifecycle operations. Concurrent calls to `start()` and `stop()` could otherwise mutate the session collection while another lifecycle operation is iterating it. Session callbacks also update readiness state while shutdown is progressing.
+
+The macOS CI build exposed that `getpid()` was used without including its POSIX declaration.
+
+## Decisions
+
+1. Serialize whole Supervisor start/stop transactions with a dedicated lifecycle mutex. The existing state mutex continues to protect snapshots and callback-visible session state; it is not held across process waits or asynchronous request completion.
+2. Keep session storage stable until I/O shutdown has drained callbacks. Publish final Worker/session readiness changes while holding the state mutex, then destroy sessions.
+3. Include the POSIX process API declaration in the non-Windows platform implementation. Windows continues to use `GetCurrentProcessId()`.
+
+This is a P0 lifecycle safety refinement, not the final control-strand architecture described by ADR 0005. A future control-strand migration must preserve these serialization and lifetime guarantees.
+
+## Validation
+
+Each P0 commit is validated independently by the repository CI matrix. No platform is marked passing without its actual workflow result.
