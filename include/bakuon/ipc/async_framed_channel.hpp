@@ -3,7 +3,9 @@
 #include <bakuon/core/result.hpp>
 #include <bakuon/protocol/v1/control.pb.h>
 
+#include <chrono>
 #include <cstddef>
+#include <cstdint>
 #include <functional>
 #include <memory>
 #include <vector>
@@ -25,13 +27,28 @@ public:
     virtual void close() noexcept = 0;
 };
 
+class AsyncTimerService {
+public:
+    using TimerId = std::uint64_t;
+    using Handler = std::function<void()>;
+
+    virtual ~AsyncTimerService() = default;
+    // The handler is always dispatched asynchronously, never inline.
+    [[nodiscard]] virtual TimerId schedule_after(std::chrono::milliseconds delay,
+                                                 Handler handler) = 0;
+    virtual void cancel(TimerId timer_id) noexcept = 0;
+};
+
 class AsyncFramedChannel final {
 public:
     using MessageHandler = std::function<void(core::Status,
                                                protocol::v1::Envelope)>;
     using CompletionHandler = std::function<void(core::Status)>;
+    using RequestHandler = std::function<void(core::Status,
+                                               protocol::v1::Envelope)>;
 
     explicit AsyncFramedChannel(std::shared_ptr<AsyncByteStream> stream,
+                                std::shared_ptr<AsyncTimerService> timers = {},
                                 std::size_t max_queued_bytes = 8U * 1024U * 1024U);
     ~AsyncFramedChannel();
 
@@ -43,6 +60,10 @@ public:
     [[nodiscard]] core::Status start(MessageHandler handler);
     [[nodiscard]] core::Status async_send(const protocol::v1::Envelope& message,
                                           CompletionHandler handler = {});
+    [[nodiscard]] core::Status async_request(const protocol::v1::Envelope& request,
+                                             std::chrono::milliseconds timeout,
+                                             RequestHandler handler);
+    [[nodiscard]] core::Status cancel_request(std::uint64_t message_id);
     void close() noexcept;
     [[nodiscard]] bool is_open() const noexcept;
 
