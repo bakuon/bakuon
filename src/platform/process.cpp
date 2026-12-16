@@ -212,6 +212,7 @@ core::Status Process::terminate(int exit_code) noexcept
         return core::Status::error(core::ErrorCode::Io,
                                    "TerminateJobObject failed", GetLastError());
 #else
+    (void)exit_code;
     if (::kill(-impl_->pid, SIGKILL) != 0 && errno != ESRCH)
         return core::Status::error(core::ErrorCode::Io, "kill process group failed", errno);
 #endif
