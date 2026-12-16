@@ -9,9 +9,17 @@ with section("parse"):
             "flags": ["BAR", "BAZ"],
             "kwargs": {"DEPENDS": "*", "HEADERS": "*", "SOURCES": "*"},
         },
-        "set": {
-            "flags": ["* OFF", "* ON"]
-        }
+        "protobuf_generate": {
+            "pargs": 0,
+            "flags": [""],
+            "kwargs": {
+                "TARGET": 1,
+                "LANGUAGE": 1,
+                "PROTOC_OUT_DIR": 1,
+                "IMPORT_DIRS": "*",
+                "PROTOS": "+",
+            }
+        },
     }
 
     # Override configurations per-command where available
@@ -102,11 +110,6 @@ with section("format"):
 
     # A list of command names which should always be wrapped
     always_wrap = [
-        "CPMAddPackage"
-        "add_executable",
-        "target_link_libraries",
-        "target_include_directories",
-        "install",
     ]
 
     # If true, the argument lists which are known to be sortable will be sorted

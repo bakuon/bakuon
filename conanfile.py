@@ -24,6 +24,8 @@ class BakuonConan(ConanFile):
         self.requires("protobuf/5.27.0")
         self.requires("spdlog/1.15.0")
         self.requires("glaze/2.9.5")
+        self.requires("entt/4.0.0")
+        self.requires("taskflow/4.0.0")
         if self.options.with_tests:
             self.test_requires("gtest/1.15.0")
 

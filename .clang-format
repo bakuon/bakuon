@@ -87,7 +87,7 @@ BreakBeforeTernaryOperators: true
 BreakConstructorInitializers: BeforeComma
 BreakInheritanceList: BeforeColon
 BreakStringLiterals: true
-ColumnLimit:     100
+ColumnLimit:     120
 CommentPragmas:  '^ IWYU pragma:'
 CompactNamespaces: false
 ConstructorInitializerIndentWidth: 4
@@ -108,14 +108,16 @@ IfMacros:
   - KJ_IF_MAYBE
 IncludeBlocks:   Regroup
 IncludeCategories:
-  - Regex: '^"b_.*"'
+  - Regex: '^".*'
     Priority: 1
     SortPriority: 1
     CaseSensitive: true
   - Regex: '^((<|")(bakuon)/)'
     Priority: 2
-  - Regex: '^<.*>'
+  - Regex: '^<.*/.*>'
     Priority: 3
+  - Regex: '^<.*>'
+    Priority: 4
 IncludeIsMainRegex: '(Test)?$'
 IncludeIsMainSourceRegex: ''
 IndentAccessModifiers: false

@@ -19,6 +19,8 @@ include(CTest)
 find_package(Threads REQUIRED)
 find_package(Boost 1.86 REQUIRED)
 find_package(Protobuf 5.27 REQUIRED)
+find_package(EnTT 4.0 REQUIRED)
+find_package(Taskflow 4.0 REQUIRED)
 
 add_library(bakuon_warnings INTERFACE)
 add_library(bakuon::warnings ALIAS bakuon_warnings)
@@ -54,8 +56,7 @@ target_link_libraries(bakuon_protocol PUBLIC protobuf::libprotobuf)
 add_library(bakuon_core src/core/version.cpp)
 add_library(bakuon::core ALIAS bakuon_core)
 target_include_directories(
-    bakuon_core
-    PUBLIC $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include> $<INSTALL_INTERFACE:include>
+    bakuon_core PUBLIC $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include> $<INSTALL_INTERFACE:include>
 )
 target_link_libraries(bakuon_core PRIVATE bakuon::warnings)
 
@@ -69,10 +70,13 @@ add_library(
 )
 add_library(bakuon::platform ALIAS bakuon_platform)
 target_include_directories(
-    bakuon_platform
-    PUBLIC $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include> $<INSTALL_INTERFACE:include>
+    bakuon_platform PUBLIC $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include> $<INSTALL_INTERFACE:include>
 )
-target_link_libraries(bakuon_platform PUBLIC bakuon::core Threads::Threads PRIVATE bakuon::warnings)
+target_link_libraries(
+    bakuon_platform
+    PUBLIC bakuon::core Threads::Threads
+    PRIVATE bakuon::warnings
+)
 
 if(WIN32)
     set(BAKUON_IPC_PLATFORM_SOURCE src/ipc/local_channel_windows.cpp)
@@ -81,33 +85,51 @@ else()
 endif()
 
 add_library(
-    bakuon_ipc
-    src/ipc/async_framed_channel.cpp
-    src/ipc/framing.cpp
-    src/ipc/local_channel.cpp
-    ${BAKUON_IPC_PLATFORM_SOURCE}
+    bakuon_ipc ${BAKUON_IPC_PLATFORM_SOURCE} src/ipc/async_framed_channel.cpp src/ipc/framing.cpp
+               src/ipc/local_channel.cpp
 )
 add_library(bakuon::ipc ALIAS bakuon_ipc)
 target_include_directories(
-    bakuon_ipc
-    PUBLIC $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include> $<INSTALL_INTERFACE:include>
+    bakuon_ipc PUBLIC $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include> $<INSTALL_INTERFACE:include>
 )
-target_link_libraries(bakuon_ipc PUBLIC bakuon::protocol bakuon::platform Boost::headers)
-target_link_libraries(bakuon_ipc PRIVATE bakuon::warnings)
+target_link_libraries(
+    bakuon_ipc
+    PUBLIC bakuon::protocol bakuon::platform Boost::headers
+    PRIVATE bakuon::warnings
+)
 
 add_library(bakuon_supervisor src/process/supervisor.cpp)
 add_library(bakuon::supervisor ALIAS bakuon_supervisor)
 target_include_directories(
-    bakuon_supervisor
-    PUBLIC $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include> $<INSTALL_INTERFACE:include>
+    bakuon_supervisor PUBLIC $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include> $<INSTALL_INTERFACE:include>
 )
-target_link_libraries(bakuon_supervisor PUBLIC bakuon::ipc bakuon::platform)
-target_link_libraries(bakuon_supervisor PRIVATE bakuon::warnings)
+target_link_libraries(
+    bakuon_supervisor
+    PUBLIC bakuon::ipc bakuon::platform
+    PRIVATE bakuon::warnings
+)
+
+add_library(bakuon_ecs src/ecs/scene.cpp src/ecs/scheduler.cpp src/ecs/world.cpp)
+add_library(bakuon::ecs ALIAS bakuon_ecs)
+target_include_directories(
+    bakuon_ecs
+    PUBLIC $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include> $<INSTALL_INTERFACE:include>
+    PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src
+)
+target_link_libraries(
+    bakuon_ecs
+    PUBLIC bakuon::core EnTT::EnTT Taskflow::Taskflow
+    PRIVATE bakuon::warnings
+)
 
 add_executable(bakuon-cli apps/cli/main.cpp)
 target_link_libraries(
     bakuon-cli
-    PRIVATE bakuon::core bakuon::supervisor bakuon::ipc bakuon::platform bakuon::warnings
+    PRIVATE bakuon::core
+            bakuon::supervisor
+            bakuon::ipc
+            bakuon::platform
+            bakuon::warnings
 )
 
 add_executable(bakuon_process_supervisor apps/supervisor/main.cpp)
@@ -122,7 +144,11 @@ if(BAKUON_BUILD_TESTS)
     add_executable(bakuon-tests tests/unit/test_main.cpp)
     target_link_libraries(
         bakuon-tests
-        PRIVATE bakuon::core bakuon::protocol bakuon::ipc bakuon::platform bakuon::warnings
+        PRIVATE bakuon::core
+                bakuon::protocol
+                bakuon::ipc
+                bakuon::platform
+                bakuon::warnings
     )
     add_test(NAME bakuon.unit COMMAND bakuon-tests)
 
@@ -132,14 +158,10 @@ if(BAKUON_BUILD_TESTS)
 
     add_executable(bakuon-control-integration tests/integration/test_control_runtime.cpp)
     target_link_libraries(
-        bakuon-control-integration
-        PRIVATE bakuon::supervisor bakuon::ipc bakuon::platform bakuon::warnings
+        bakuon-control-integration PRIVATE bakuon::supervisor bakuon::ipc bakuon::platform bakuon::warnings
     )
     add_dependencies(bakuon-control-integration bakuon_worker)
-    add_test(
-        NAME bakuon.control.integration
-        COMMAND bakuon-control-integration $<TARGET_FILE:bakuon_worker>
-    )
+    add_test(NAME bakuon.control.integration COMMAND bakuon-control-integration $<TARGET_FILE:bakuon_worker>)
     set_tests_properties(bakuon.control.integration PROPERTIES TIMEOUT 30)
 endif()
 
