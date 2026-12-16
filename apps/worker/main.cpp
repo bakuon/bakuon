@@ -67,6 +67,9 @@ int main(int argc, char** argv)
         }
 
         if (request.has_heartbeat()) {
+#if defined(BAKUON_TEST_DROP_HEARTBEATS)
+            continue;
+#else
             auto response = bakuon::ipc::make_envelope();
             response.set_runtime_instance_id(runtime_id);
             response.set_target_instance_id(request.source_instance_id());
@@ -78,6 +81,7 @@ int main(int argc, char** argv)
             if (!status)
                 return 8;
             continue;
+#endif
         }
 
         if (!request.has_command())

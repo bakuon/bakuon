@@ -2,7 +2,9 @@
 #include <bakuon/platform/endpoint.hpp>
 #include <bakuon/process/supervisor.hpp>
 
+#include <barrier>
 #include <chrono>
+#include <cstddef>
 #include <cstdlib>
 #include <future>
 #include <iostream>
@@ -84,8 +86,8 @@ bool wait_until_worker_unready(bakuon::supervisor::Supervisor& runtime,
 
 int main(int argc, char** argv)
 {
-    if (argc != 2)
-        return fail("expected worker executable path");
+    if (argc != 3)
+        return fail("expected normal and heartbeat-fault worker executable paths");
     if (!test_accept_timeout())
         return fail("accept timeout was not reported");
     if (!test_receive_timeout())
@@ -133,12 +135,31 @@ int main(int argc, char** argv)
         || !wait_until_worker_unready(runtime, 0U))
         return fail("worker process exit was not detected by the supervisor");
 
+    constexpr std::size_t shutdown_race_count = 32U;
+    std::barrier shutdown_gate{static_cast<std::ptrdiff_t>(shutdown_race_count + 1U)};
+    std::vector<std::future<bakuon::core::Status>> shutdown_race_pings;
+    shutdown_race_pings.reserve(shutdown_race_count);
+    for (std::size_t index = 0; index < shutdown_race_count; ++index) {
+        const auto worker_index = 1U + (index % (worker_count - 1U));
+        shutdown_race_pings.push_back(std::async(std::launch::async,
+            [&runtime, &shutdown_gate, worker_index] {
+                shutdown_gate.arrive_and_wait();
+                return runtime.ping(worker_index);
+            }));
+    }
+    shutdown_gate.arrive_and_wait();
+
     auto first_stop = std::async(std::launch::async, [&runtime] { return runtime.stop(); });
     auto second_stop = std::async(std::launch::async, [&runtime] { return runtime.stop(); });
     status = first_stop.get();
     const auto concurrent_stop_status = second_stop.get();
     if (!status || !concurrent_stop_status)
         return fail("concurrent idempotent supervisor shutdown failed");
+    for (auto& ping_result : shutdown_race_pings) {
+        if (ping_result.wait_for(std::chrono::seconds{3}) != std::future_status::ready)
+            return fail("in-flight ping did not complete during supervisor shutdown");
+        (void)ping_result.get();
+    }
 
     workers = runtime.workers();
     for (const auto& worker : workers) {
@@ -146,6 +167,23 @@ int main(int argc, char** argv)
             return fail("worker remained marked ready after shutdown");
     }
 
-    std::cout << "Control IPC heartbeat and multi-worker integration checks passed\n";
+    bakuon::supervisor::Supervisor heartbeat_fault_runtime;
+    status = heartbeat_fault_runtime.start(argv[2], 1U);
+    if (!status)
+        return fail("supervisor failed to launch heartbeat fault-injection worker");
+    if (!wait_until_worker_unready(heartbeat_fault_runtime, 0U)) {
+        (void)heartbeat_fault_runtime.stop();
+        return fail("heartbeat timeout did not mark the unresponsive worker unready");
+    }
+    const auto fault_workers = heartbeat_fault_runtime.workers();
+    if (fault_workers.size() != 1U || fault_workers.front().heartbeat_count != 0U) {
+        (void)heartbeat_fault_runtime.stop();
+        return fail("heartbeat fault-injection worker unexpectedly completed a heartbeat");
+    }
+    status = heartbeat_fault_runtime.stop();
+    if (!status)
+        return fail("heartbeat fault-injection runtime did not shut down cleanly");
+
+    std::cout << "Control IPC heartbeat, fault-injection and multi-worker checks passed\n";
     return EXIT_SUCCESS;
 }

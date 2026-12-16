@@ -19,6 +19,11 @@ This matrix records the P0 asynchronous control-plane implementation. It does no
 | Supervisor heartbeat and concurrent Worker requests | Control integration test exercises multi-Worker heartbeat and PING | Implemented |
 | Worker process exit changes readiness | Control integration test terminates a live Worker and waits for unready state | Implemented |
 | Concurrent idempotent shutdown | Control integration test calls `stop()` from two threads | Implemented |
+| Heartbeat timeout fault injection | Dedicated worker executable intentionally drops heartbeat responses; integration test verifies readiness is revoked | Added; local build/test blocked by missing required dependencies |
+| Timeout/cancel/disconnect/close terminal race | Controlled stream/timer stress test races all terminal paths for 256 iterations and checks exactly-once completion | Added; local build/test blocked by missing required dependencies |
+| Write failure/close queue drain race | Controlled stream stress test races write failure against close for 256 iterations and checks all queued completions | Added; local build/test blocked by missing required dependencies |
+| Partial write queue ordering | Controlled stream completes writes in 2-byte fragments and verifies concatenated frame order | Added; local build/test blocked by missing required dependencies |
+| Supervisor shutdown with in-flight requests | Control integration test starts 32 concurrent PING requests while two threads call `stop()` | Added; local build/test blocked by missing required dependencies |
 | OS-specific transport isolation | CMake selects Windows Named Pipe or POSIX Unix socket translation unit | Implemented |
 | macOS process ID declaration | POSIX platform source includes `unistd.h` | Fix committed; CI verification pending |
 
@@ -41,7 +46,7 @@ A commit is accepted only when all required jobs for the commit are green. The p
 - Worker generation identity and stale-generation rejection.
 - Dynamic Worker add/remove and drain semantics.
 - Dedicated Windows Named Pipe cancellation/lifetime stress tests.
-- Stress/race testing of timeout, cancellation, disconnect, and shutdown interleavings.
+- Cross-platform stress/sanitizer verification of the newly added timeout, cancellation, disconnect, close, write-failure, and Supervisor-shutdown interleaving tests.
 - A control-strand migration consistent with the target architecture in ADR 0005.
 
 ## Related decisions
