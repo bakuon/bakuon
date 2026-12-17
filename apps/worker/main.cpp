@@ -38,7 +38,7 @@ constexpr auto kReconnectRetryDelay = 50ms;
     hello.set_worker_id(std::string(worker_id));
 #if defined(BAKUON_TEST_WRONG_HANDSHAKE_GENERATION)
     hello.set_worker_generation(generation + 1U);
-#elif defined(BAKUON_TEST_WRONG_REPLACEMENT_HANDSHAKE) 
+#elif defined(BAKUON_TEST_WRONG_REPLACEMENT_HANDSHAKE)
     hello.set_worker_generation(generation > 1U ? generation + 1U : generation);
 #else
     hello.set_worker_generation(generation);
