@@ -322,6 +322,37 @@ int main(int argc, char** argv)
     if (!status || runtime.worker("worker-force"))
         return fail("Worker did not converge after graceful shutdown rejection and forced termination");
 
+    const bakuon::supervisor::WorkerSpec concurrent_spec_a{
+        "worker-concurrent-a", argv[1], {}, {}};
+    const bakuon::supervisor::WorkerSpec concurrent_spec_b{
+        "worker-concurrent-b", argv[1], {}, {}};
+    auto add_a = std::async(std::launch::async, [&runtime, &concurrent_spec_a] {
+        return runtime.add_worker(concurrent_spec_a);
+    });
+    auto add_b = std::async(std::launch::async, [&runtime, &concurrent_spec_b] {
+        return runtime.add_worker(concurrent_spec_b);
+    });
+    if (add_a.wait_for(std::chrono::seconds{8}) != std::future_status::ready
+        || add_b.wait_for(std::chrono::seconds{8}) != std::future_status::ready
+        || !add_a.get() || !add_b.get()
+        || !runtime.ping("worker-concurrent-a")
+        || !runtime.ping("worker-concurrent-b")) {
+        return fail("concurrent Worker additions corrupted dynamic membership");
+    }
+    auto remove_a = std::async(std::launch::async, [&runtime] {
+        return runtime.remove_worker("worker-concurrent-a", std::chrono::seconds{2});
+    });
+    auto remove_b = std::async(std::launch::async, [&runtime] {
+        return runtime.remove_worker("worker-concurrent-b", std::chrono::seconds{2});
+    });
+    if (remove_a.wait_for(std::chrono::seconds{6}) != std::future_status::ready
+        || remove_b.wait_for(std::chrono::seconds{6}) != std::future_status::ready
+        || !remove_a.get() || !remove_b.get()
+        || runtime.worker("worker-concurrent-a")
+        || runtime.worker("worker-concurrent-b")) {
+        return fail("concurrent Worker removals did not converge cleanly");
+    }
+
     std::vector<std::future<bakuon::core::Status>> ping_results;
     ping_results.reserve(worker_count);
     for (std::size_t index = 0; index < worker_count; ++index) {
