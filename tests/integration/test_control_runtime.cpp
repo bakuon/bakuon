@@ -139,7 +139,6 @@ bool wait_until_worker_replaced(bakuon::supervisor::Supervisor& runtime,
             const auto& worker = workers.front();
             if (worker.id == previous.id
                 && worker.generation == previous.generation + 1U
-                && worker.pid != 0U
                 && !worker.process_instance_id.empty()
                 && worker.process_instance_id != previous.process_instance_id
                 && worker.state == bakuon::supervisor::WorkerState::Ready) {
