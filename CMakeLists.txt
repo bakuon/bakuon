@@ -74,6 +74,14 @@ target_include_directories(
 )
 target_link_libraries(bakuon_platform PUBLIC bakuon::core Threads::Threads PRIVATE bakuon::warnings)
 
+add_library(bakuon_memory src/memory/shared_memory_segment.cpp)
+add_library(bakuon::memory ALIAS bakuon_memory)
+target_include_directories(
+    bakuon_memory
+    PUBLIC $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include> $<INSTALL_INTERFACE:include>
+)
+target_link_libraries(bakuon_memory PUBLIC bakuon::platform PRIVATE bakuon::warnings)
+
 if(WIN32)
     set(BAKUON_IPC_PLATFORM_SOURCE src/ipc/local_channel_windows.cpp)
 else()
@@ -128,7 +136,7 @@ if(BAKUON_BUILD_TESTS)
     add_executable(bakuon-tests tests/unit/test_main.cpp)
     target_link_libraries(
         bakuon-tests
-        PRIVATE bakuon::core bakuon::protocol bakuon::ipc bakuon::platform bakuon::warnings
+        PRIVATE bakuon::core bakuon::protocol bakuon::ipc bakuon::platform bakuon::memory bakuon::warnings
     )
     add_test(NAME bakuon.unit COMMAND bakuon-tests)
 
@@ -220,5 +228,5 @@ if(BAKUON_BUILD_TESTS)
     set_tests_properties(bakuon.control.integration PROPERTIES TIMEOUT 30)
 endif()
 
-install(TARGETS bakuon_core bakuon_platform bakuon-cli)
+install(TARGETS bakuon_core bakuon_platform bakuon_memory bakuon-cli)
 install(DIRECTORY include/ DESTINATION include)

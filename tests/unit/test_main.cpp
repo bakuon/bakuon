@@ -1,4 +1,5 @@
 #include <bakuon/core/version.hpp>
+#include <bakuon/memory/shared_memory_segment.hpp>
 #include <bakuon/ipc/local_channel.hpp>
 #include <bakuon/platform/platform.hpp>
 #include <bakuon/platform/shared_memory.hpp>
@@ -6,6 +7,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <iostream>
+#include <limits>
 
 #define CHECK(x) \
     do { \
@@ -47,6 +49,62 @@ int main()
     auto duplicate = bakuon::platform::SharedMemory::create("bakuon_unit_test_segment", 1024, error);
     CHECK(!duplicate);
     CHECK(error == bakuon::platform::SharedMemoryError::AlreadyExists);
+
+    bakuon::memory::SegmentError segment_error{};
+    constexpr std::size_t segment_size = 4096U;
+    auto segment = bakuon::memory::SharedMemorySegment::create(
+        "bakuon_segment_unit_test",
+        segment_size,
+        42U,
+        0x5U,
+        segment_error);
+    CHECK(segment);
+    CHECK(segment_error == bakuon::memory::SegmentError::None);
+
+    const auto segment_header = segment.header();
+    CHECK(segment_header.has_value());
+    CHECK(segment_header->magic == bakuon::memory::kSegmentMagic);
+    CHECK(segment_header->layout_version == bakuon::memory::kSegmentLayoutVersion);
+    CHECK(segment_header->segment_id == 42U);
+    CHECK(segment_header->segment_size == segment_size);
+    CHECK(segment_header->feature_flags == 0x5U);
+    CHECK(segment_header->creator_process_instance_id_length > 0U);
+
+    const auto payload_offset = static_cast<std::uint64_t>(sizeof(bakuon::memory::SegmentHeader));
+    constexpr char segment_payload[] = "offset-addressed-shared-memory";
+    auto payload = segment.resolve(payload_offset, sizeof(segment_payload), alignof(char));
+    CHECK(payload.has_value());
+    std::memcpy(payload->data(), segment_payload, sizeof(segment_payload));
+    CHECK(segment.validate_range(payload_offset, sizeof(segment_payload), 1U));
+    CHECK(!segment.validate_range(payload_offset, sizeof(segment_payload), 3U));
+    CHECK(!segment.validate_range(
+        payload_offset,
+        std::numeric_limits<std::uint64_t>::max(),
+        1U));
+    CHECK(!segment.validate_range(payload_offset - 1U, 1U, 1U));
+    CHECK(!segment.resolve(payload_offset, 1U, 0U).has_value());
+
+    auto opened_segment = bakuon::memory::SharedMemorySegment::open(
+        "bakuon_segment_unit_test",
+        segment_size,
+        segment_error);
+    CHECK(opened_segment);
+    CHECK(segment_error == bakuon::memory::SegmentError::None);
+    const auto opened_payload = opened_segment.resolve(
+        payload_offset,
+        sizeof(segment_payload),
+        alignof(char));
+    CHECK(opened_payload.has_value());
+    CHECK(std::memcmp(opened_payload->data(), segment_payload, sizeof(segment_payload)) == 0);
+
+    auto duplicate_segment = bakuon::memory::SharedMemorySegment::create(
+        "bakuon_segment_unit_test",
+        segment_size,
+        43U,
+        0U,
+        segment_error);
+    CHECK(!duplicate_segment);
+    CHECK(segment_error == bakuon::memory::SegmentError::AlreadyExists);
 
     auto e = bakuon::ipc::make_envelope();
     e.mutable_command()->set_kind(bakuon::protocol::v1::Command::PING);

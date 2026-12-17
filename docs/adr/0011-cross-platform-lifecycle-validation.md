@@ -1,6 +1,6 @@
 # ADR 0011: Cross-platform Lifecycle Validation
 
-- Status: Proposed
+- Status: Accepted
 - Date: 2026-12-17
 - Depends on: ADR 0005, ADR 0006, ADR 0007, ADR 0008, ADR 0009, ADR 0010
 - Implements: P0.5
@@ -73,6 +73,13 @@ The integration suite must cover:
 - All four build/test lanes report actual outcomes independently.
 - Process termination and reaping tests prove no orphan Worker remains after graceful or forced shutdown.
 - No unverified platform or sanitizer result is marked Passed.
+
+## Validation evidence
+
+- P0.5 CI run: https://github.com/bakuon/bakuon/actions/runs/50072092149
+- Linux GCC, Linux Clang, Windows MSVC, and macOS Apple Clang jobs all completed successfully.
+- The repeated recovery integration test and the configured CTest suite passed in each platform job.
+- The merged commit is eba11405eb6e2b05c386f069e16979e2d08b83ca.
 
 ## Consequences
 

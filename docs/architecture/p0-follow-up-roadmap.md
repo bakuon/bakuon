@@ -1,7 +1,7 @@
 # P0 后续实施路线
 
 > 状态基线：2026-12-17。本文记录 P0 Async IPC 基础能力验收后的后续实施顺序，是后续任务拆分、进度跟踪和阶段验收的依据。
-> 当前已通过 **P0 Async IPC 基础能力、P0.1 和 P0.2**，不代表 P0 全部完成，也不代表可以进入 P1。除非后续 ADR 或明确评审更新本路线，不得跳过依赖顺序直接推进后续阶段。
+> 当前已通过 **P0 Async IPC 基础能力及 P0.1 至 P0.5**，不代表 P0 全部完成，也不代表可以进入 P1。除非后续 ADR 或明确评审更新本路线，不得跳过依赖顺序直接推进后续阶段。
 
 ## 总体顺序
 
@@ -11,8 +11,8 @@
 | P0.2 | Supervisor Control Strand & Worker Identity | Accepted | 建立串行化生命周期控制和稳定 Worker 身份/代际隔离 |
 | P0.3 | Automatic Reconnect & Restart Policy | Accepted | 实现连接恢复、进程重启、退避和重启预算 |
 | P0.4 | Dynamic Worker Membership | Merged; macOS follow-up open | 支持 Worker 动态加入、Drain、移除和优雅/强制停止 |
-| P0.5 | Cross-platform Lifecycle Validation | In Progress | 完成 Windows/Linux/macOS 生命周期验证与平台问题闭环 |
-| P0.6 | CPU Shared Memory & Resource Registry | Planned | 建设 CPU 数据面、Lease/Owner/Generation 和崩溃回收 |
+| P0.5 | Cross-platform Lifecycle Validation | Accepted | 完成 Windows/Linux/macOS 生命周期验证与平台问题闭环 |
+| P0.6 | CPU Shared Memory & Resource Registry | In Progress | 建设 CPU 数据面、Lease/Owner/Generation 和崩溃回收 |
 
 ## P0.1 — Async IPC Reliability & Stress Testing
 
@@ -146,11 +146,21 @@
 - 逐项审查 Named Pipe/Unix Domain Socket 的 connect/accept、取消、close、reconnect 和 listener 生命周期；补充平台定向测试。
 - 维护 Linux GCC、Linux Clang、Windows MSVC、macOS Apple Clang 独立结果；Sanitizer 结果单独记录。
 
-**当前验收状态：** 修复尚待 CI 复测。P0.4 的 macOS 失败不得因 PR 已合并而标记通过。
+**验收状态：** 已通过四平台 CI。PR #20（合并提交 eba11405eb6e2b05c386f069e16979e2d08b83ca）的 Linux GCC、Linux Clang、Windows MSVC、macOS Apple Clang 构建与测试均成功；macOS 重复恢复集成测试通过。CI run：50072092149。
 
 ## P0.6 — CPU Shared Memory & Resource Registry
 
-**前置条件：** P0.1 至 P0.5 完成，或经正式评审明确记录可并行的独立工作及其风险。
+**当前状态：** In Progress。按以下垂直切片推进：
+
+- P0.6a：Segment Header、ABI Version、创建/打开验证和 Offset/Length/Alignment 边界检查。
+- P0.6b：Fixed Buffer Pool、Slot 状态机、SPSC Ring、MPSC Event Queue。
+- P0.6c：Resource ID/Generation、Owner、Permission、Lease。
+- P0.6d：Native Handle RAII 与 Handle Broker。
+- P0.6e：Owner Crash Recovery、资源回收和多进程压力验收。
+
+P0.6a 的设计边界记录于 [ADR 0012](../adr/0012-shared-memory-segment-abi.md)。CPU 共享内存与 GPU Resource Sharing 保持分离；本阶段不实现 GPU Handle 或 RHI。
+
+**前置条件：** P0.1 至 P0.5 已完成并通过对应验收。
 
 **目标：** 建立跨进程 CPU Data Plane 和资源生命周期管理基础。
 
@@ -177,8 +187,8 @@
 - [x] P0.2 Supervisor Control Strand & Worker Identity（项目负责人确认全平台 CI 通过并合入 editor）
 - [x] P0.3 Automatic Reconnect & Restart Policy（项目负责人确认 P0.3d 四平台 CI 全部通过并合入 editor）
 - [x] P0.4 Dynamic Worker Membership（代码已合入 editor；macOS 重复测试失败由 P0.5 跟踪）
-- [ ] P0.5 Cross-platform Lifecycle Validation（实施中，macOS 回归修复待 CI）
-- [ ] P0.6 CPU Shared Memory & Resource Registry
+- [x] P0.5 Cross-platform Lifecycle Validation（PR #20；四平台 CI run 50072092149 全部成功）
+- [ ] P0.6 CPU Shared Memory & Resource Registry（实施中）
 - [ ] P1 图形与数据面：在 P0 后续路线完成并经评审前不启动。
 
 注意：勾选状态代表项目阶段验收状态，不代表某个代码分支中存在相关接口或部分实现。每次阶段状态变更都必须附上对应 PR/commit、实际构建命令、测试结果和未解决限制。
