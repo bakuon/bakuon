@@ -56,7 +56,7 @@
 
 ## P0.3 — Automatic Reconnect & Restart Policy
 
-**当前状态：** In Progress。P0.3a 已由项目负责人确认全平台 CI 通过并合入 editor；P0.3b 同进程 IPC 重连已实现，等待本分支 CI；P0.3c 进程替换与 P0.3d 故障注入验收尚未完成。
+**当前状态：** In Progress。P0.3a、P0.3b 已由项目负责人确认全平台 CI 通过并合入 editor；P0.3c 进程监控、替换、Generation 递增和人工恢复已进入实现分支，等待全平台 CI；P0.3d 故障注入与完整验收尚未完成。
 
 **目标：** 在稳定身份和生命周期控制模型上实现有界、可诊断的恢复策略。
 
@@ -68,7 +68,7 @@
 - 设计边界记录于 [ADR 0009](../adr/0009-worker-reconnect-and-restart-policy.md)。
 - 本切片不代表 Supervisor 已具备自动恢复能力。
 
-### P0.3b — Same-process IPC Reconnect（已实现，待 CI）
+### P0.3b — Same-process IPC Reconnect（已验收）
 
 - Worker 在控制通道断开后，在有界窗口内重试连接并重新执行握手。
 - Supervisor 复用已注册 Worker 的监听端点，验证 Runtime Instance ID、WorkerId、Generation、ProcessInstanceId 和 Worker role。
@@ -77,14 +77,28 @@
 - 使用 channel epoch 丢弃旧连接的迟到回调；旧连接上的 pending request 以失败结束，不自动重放。
 - 集成测试覆盖同一 Listener 连续接受连接，以及 Worker 首次 Ping 期间断开后恢复 Ready 并保持身份不变。
 
+### P0.3c — Process Monitoring & Replacement（实现中，待 CI）
+
+- 生命周期监控线程检查 Worker 进程退出，不依赖 IPC 断开事件作为唯一信号。
+- 进程退出后在生命周期路径完成 wait/reap，关闭旧 Channel 并进入 Exited。
+- 复用 Worker 监听端点和启动规格，在退避后启动替代进程。
+- 替代进程使用相同 WorkerId、新 Generation 和新的 ProcessInstanceId；旧 Generation 回调不能污染新实例。
+- 使用 RestartPolicy 的 capped exponential backoff、bounded jitter 和 rolling restart budget。
+- 预算耗尽进入 Failed；新增 recover_worker(WorkerId) 显式人工恢复操作。
+- 进程启动握手有界；启动超时会终止并回收未注册进程。
+- 增加进程退出、替换身份、预算耗尽和人工恢复的集成故障注入。
+
+### P0.3d — Recovery Fault-injection Acceptance（待实施）
+
+- 覆盖快速连续崩溃、旧 Generation 迟到回调、进程启动/握手失败、预算窗口过期和人工恢复竞态。
+- 验证 Supervisor stop 与自动重启竞争时不会在关闭后再启动进程。
+- 验证未知结果请求不重放，故障期间其他 Worker 仍可服务。
+- 完成四平台全量 CI 和可重复的恢复压力测试。
+
 ### 后续工作项
 
-- 区分同一 Worker 进程的 IPC Channel reconnect 与 Worker 进程退出后的 process restart。
-- 定义 reconnect timeout、retry window 和旧 Session 清理行为。
-- 进程重启后分配新的 Generation，并拒绝旧 Session/旧 Generation 的迟到数据。
-- 实现 capped exponential backoff 与 jitter。
-- 实现按 Worker/角色配置的 rolling restart budget。
-- 达到预算上限后进入明确 Failed 状态，并提供人工恢复路径。
+- 完成 P0.3c 跨平台 CI 和代码评审。
+- 完成 P0.3d 故障注入验收。
 - 定义请求在断线期间的语义：区分确定未发送、可能已执行、结果未知；不得盲目重放非幂等请求。
 
 验收标准：
@@ -156,7 +170,7 @@
 - [x] P0 Async IPC 基础能力：用户已确认该基础里程碑通过。
 - [x] P0.1 Async IPC Reliability & Stress Testing：项目负责人确认 P0.2 合并前的完整 CI 矩阵（Linux GCC/Clang、Windows MSVC、macOS Apple Clang）均通过；macOS 线程兼容性问题已随 P0.2 修复。
 - [x] P0.2 Supervisor Control Strand & Worker Identity（项目负责人确认全平台 CI 通过并合入 editor）
-- [ ] P0.3 Automatic Reconnect & Restart Policy（P0.3a 已验收；P0.3b 已实现待 CI；P0.3c～P0.3d 未完成）
+- [ ] P0.3 Automatic Reconnect & Restart Policy（P0.3a/P0.3b 已验收；P0.3c 实现中待 CI；P0.3d 未完成）
 - [ ] P0.4 Dynamic Worker Membership
 - [ ] P0.5 Cross-platform Lifecycle Validation
 - [ ] P0.6 CPU Shared Memory & Resource Registry
