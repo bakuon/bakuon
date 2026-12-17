@@ -7,7 +7,7 @@
 #define CHECK(expression) \
     do { \
         if (!(expression)) { \
-            std::cerr << "FAIL: " #expression << " at line " << __LINE__ << '\\n'; \
+            std::cerr << "FAIL: " #expression << " at line " << __LINE__ << '\n'; \
             return EXIT_FAILURE; \
         } \
     } while (false)
@@ -70,6 +70,6 @@ int main()
         CHECK(decision.delay <= 1000ms);
     }
 
-    std::cout << "Restart policy checks passed\\n";
+    std::cout << "Restart policy checks passed\n";
     return EXIT_SUCCESS;
 }
