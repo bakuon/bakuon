@@ -183,8 +183,8 @@ bool wait_until_worker_unready(bakuon::supervisor::Supervisor& runtime,
 
 int main(int argc, char** argv)
 {
-    if (argc != 7)
-        return fail("expected normal, heartbeat-fault, stale-response, disconnect, bad-handshake and process-exit worker paths");
+    if (argc != 9)
+        return fail("expected normal, heartbeat-fault, stale-response, disconnect, bad-handshake, process-exit, delayed-ping and bad-replacement-handshake worker paths");
     if (!test_accept_timeout())
         return fail("accept timeout was not reported");
     if (!test_listener_reaccept())
@@ -243,6 +243,8 @@ int main(int argc, char** argv)
         || workers.front().process_instance_id == terminated_worker.process_instance_id
         || workers.front().pid == 0U)
         return fail("process replacement did not change incarnation identity");
+    if (!runtime.ping(1U) || !runtime.ping(2U))
+        return fail("a healthy Worker became unavailable while another Worker was replaced");
 
     constexpr std::size_t shutdown_race_count = 32U;
     std::barrier shutdown_gate{static_cast<std::ptrdiff_t>(shutdown_race_count + 1U)};
@@ -379,6 +381,14 @@ int main(int argc, char** argv)
         return fail("Supervisor did not restart the first failed process incarnation");
     }
     const auto second_incarnation = restart_budget_runtime.workers().front();
+    std::this_thread::sleep_for(std::chrono::milliseconds{300});
+    const auto after_indeterminate_request = restart_budget_runtime.workers();
+    if (after_indeterminate_request.size() != 1U
+        || after_indeterminate_request.front().generation != second_incarnation.generation
+        || after_indeterminate_request.front().state != bakuon::supervisor::WorkerState::Ready) {
+        (void)restart_budget_runtime.stop();
+        return fail("Supervisor replayed an indeterminate Ping after process replacement");
+    }
     status = restart_budget_runtime.ping(0U);
     if (status)
         return fail("process-exit worker unexpectedly completed its second Ping");
@@ -386,10 +396,21 @@ int main(int argc, char** argv)
         (void)restart_budget_runtime.stop();
         return fail("restart budget exhaustion did not converge to Failed");
     }
-    status = restart_budget_runtime.recover_worker("worker-0");
-    if (!status) {
+    std::vector<std::future<bakuon::core::Status>> recovery_attempts;
+    recovery_attempts.reserve(8U);
+    for (std::size_t index = 0; index < 8U; ++index) {
+        recovery_attempts.push_back(std::async(std::launch::async, [&restart_budget_runtime] {
+            return restart_budget_runtime.recover_worker("worker-0");
+        }));
+    }
+    std::size_t successful_recoveries{};
+    for (auto& attempt : recovery_attempts) {
+        if (attempt.get())
+            ++successful_recoveries;
+    }
+    if (successful_recoveries != 1U) {
         (void)restart_budget_runtime.stop();
-        return fail("explicit manual recovery from Failed was rejected");
+        return fail("concurrent manual recovery did not admit exactly one recovery operation");
     }
     if (!wait_until_worker_replaced(restart_budget_runtime, second_incarnation, false)) {
         (void)restart_budget_runtime.stop();
@@ -399,6 +420,83 @@ int main(int argc, char** argv)
     if (!status)
         return fail("restart-budget runtime did not shut down cleanly");
 
-    std::cout << "Control IPC identity, generation fencing, process restart, budget exhaustion, manual recovery, heartbeat and reconnect checks passed\n";
+    bakuon::supervisor::RestartPolicyConfig handshake_policy = constrained_policy;
+    handshake_policy.max_restarts = 1U;
+    bakuon::supervisor::Supervisor handshake_failure_runtime{handshake_policy};
+    status = handshake_failure_runtime.start(argv[8], 1U);
+    if (!status)
+        return fail("supervisor failed to launch replacement-handshake fault worker");
+    const auto handshake_incarnation = handshake_failure_runtime.workers().front();
+    if (!terminate_worker(handshake_incarnation.pid)
+        || !wait_until_worker_failed(handshake_failure_runtime)) {
+        (void)handshake_failure_runtime.stop();
+        return fail("invalid replacement handshake did not converge to Failed");
+    }
+    const auto handshake_failed_worker = handshake_failure_runtime.workers().front();
+    if (handshake_failed_worker.generation < handshake_incarnation.generation + 1U
+        || handshake_failed_worker.ready
+        || handshake_failed_worker.state != bakuon::supervisor::WorkerState::Failed) {
+        (void)handshake_failure_runtime.stop();
+        return fail("replacement handshake failure corrupted Worker lifecycle state");
+    }
+    status = handshake_failure_runtime.stop();
+    if (!status)
+        return fail("replacement-handshake failure runtime did not stop cleanly");
+
+    bakuon::supervisor::Supervisor delayed_runtime;
+    status = delayed_runtime.start(argv[7], 1U);
+    if (!status)
+        return fail("supervisor failed to launch delayed-response fault worker");
+    const auto delayed_incarnation = delayed_runtime.workers().front();
+    auto delayed_ping = std::async(std::launch::async, [&delayed_runtime] {
+        return delayed_runtime.ping(0U);
+    });
+    std::this_thread::sleep_for(std::chrono::milliseconds{50});
+    if (!terminate_worker(delayed_incarnation.pid)
+        || !wait_until_worker_replaced(delayed_runtime, delayed_incarnation, true)) {
+        (void)delayed_runtime.stop();
+        return fail("delayed in-flight request did not survive Worker replacement safely");
+    }
+    if (delayed_ping.wait_for(std::chrono::seconds{3}) != std::future_status::ready
+        || delayed_ping.get()) {
+        (void)delayed_runtime.stop();
+        return fail("request from the exited Generation was replayed or completed successfully");
+    }
+    const auto after_stale_completion = delayed_runtime.workers();
+    if (after_stale_completion.size() != 1U
+        || after_stale_completion.front().generation != delayed_incarnation.generation + 1U
+        || after_stale_completion.front().state != bakuon::supervisor::WorkerState::Ready) {
+        (void)delayed_runtime.stop();
+        return fail("late completion from an old Generation changed replacement Worker state");
+    }
+    status = delayed_runtime.stop();
+    if (!status)
+        return fail("delayed-response runtime did not stop cleanly");
+
+    bakuon::supervisor::Supervisor stop_race_runtime{constrained_policy};
+    status = stop_race_runtime.start(argv[6], 1U);
+    if (!status)
+        return fail("supervisor failed to launch stop-versus-restart fault worker");
+    const auto stop_race_worker = stop_race_runtime.workers().front();
+    if (!terminate_worker(stop_race_worker.pid)) {
+        (void)stop_race_runtime.stop();
+        return fail("could not terminate Worker for stop-versus-restart race");
+    }
+    auto stop_result = std::async(std::launch::async, [&stop_race_runtime] {
+        return stop_race_runtime.stop();
+    });
+    if (stop_result.wait_for(std::chrono::seconds{5}) != std::future_status::ready
+        || !stop_result.get()) {
+        return fail("Supervisor stop raced with process exit and did not complete cleanly");
+    }
+    std::this_thread::sleep_for(std::chrono::milliseconds{150});
+    const auto stopped_workers = stop_race_runtime.workers();
+    if (stopped_workers.size() != 1U
+        || stopped_workers.front().state != bakuon::supervisor::WorkerState::Stopped
+        || stopped_workers.front().ready) {
+        return fail("Supervisor launched or exposed a Worker after shutdown");
+    }
+
+    std::cout << "P0.3d recovery fault-injection checks passed\n";
     return EXIT_SUCCESS;
 }
