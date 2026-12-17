@@ -7,8 +7,8 @@
 
 | 顺序 | 阶段 | 状态 | 主要目标 |
 |---|---|---|---|
-| P0.1 | Async IPC Reliability & Stress Testing | Planned | 补齐异步 IPC 并发、故障注入和生命周期压力验证 |
-| P0.2 | Supervisor Control Strand & Worker Identity | Planned | 建立串行化生命周期控制和稳定 Worker 身份/代际隔离 |
+| P0.1 | Async IPC Reliability & Stress Testing | Accepted (macOS follow-up) | 补齐异步 IPC 并发、故障注入和生命周期压力验证 |
+| P0.2 | Supervisor Control Strand & Worker Identity | In Progress | 建立串行化生命周期控制和稳定 Worker 身份/代际隔离 |
 | P0.3 | Automatic Reconnect & Restart Policy | Planned | 实现连接恢复、进程重启、退避和重启预算 |
 | P0.4 | Dynamic Worker Membership | Planned | 支持 Worker 动态加入、Drain、移除和优雅/强制停止 |
 | P0.5 | Cross-platform Lifecycle Validation | Planned | 完成 Windows/Linux/macOS 生命周期验证与平台问题闭环 |
@@ -35,6 +35,8 @@
 - 文档中的 Done/Implemented 状态有实际测试证据支撑。
 
 ## P0.2 — Supervisor Control Strand & Worker Identity
+
+**当前状态：** In Progress。实现分支已建立，正在引入 Asio-backed Control Strand、Envelope WorkerId/Generation 和 stale-generation fencing；本阶段尚未验收，需等待完整 CI 与集成测试结果。
 
 **目标：** 在自动重连和重启之前，先统一生命周期状态变更入口并建立可防止陈旧消息污染的新身份模型。
 
@@ -132,8 +134,8 @@
 ## 当前进度基线
 
 - [x] P0 Async IPC 基础能力：用户已确认该基础里程碑通过。
-- [ ] P0.1 Async IPC Reliability & Stress Testing
-- [ ] P0.2 Supervisor Control Strand & Worker Identity
+- [x] P0.1 Async IPC Reliability & Stress Testing：项目负责人确认 Linux/Windows CI 构建与测试通过；macOS 构建失败单独跟进，不阻塞 P0.2。
+- [ ] P0.2 Supervisor Control Strand & Worker Identity（实现与跨平台 CI 验收中）
 - [ ] P0.3 Automatic Reconnect & Restart Policy
 - [ ] P0.4 Dynamic Worker Membership
 - [ ] P0.5 Cross-platform Lifecycle Validation

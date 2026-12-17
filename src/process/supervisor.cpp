@@ -4,10 +4,13 @@
 #include <bakuon/platform/process.hpp>
 #include <bakuon/process/supervisor.hpp>
 
+#include <algorithm>
 #include <atomic>
 #include <chrono>
 #include <future>
+#include <optional>
 #include <string>
+#include <type_traits>
 #include <utility>
 #include <vector>
 
@@ -30,24 +33,98 @@ constexpr std::size_t kIoThreadCount = 1;
         std::chrono::duration_cast<std::chrono::nanoseconds>(elapsed).count());
 }
 
+template <typename Function>
+auto invoke_control(const std::shared_ptr<ipc::AsyncSerialExecutor>& executor,
+                    Function function) -> std::invoke_result_t<Function>
+{
+    using ReturnType = std::invoke_result_t<Function>;
+    auto completion = std::make_shared<std::promise<ReturnType>>();
+    auto result = completion->get_future();
+    executor->post([completion, function = std::move(function)]() mutable {
+        if constexpr (std::is_void_v<ReturnType>) {
+            function();
+            completion->set_value();
+        } else {
+            completion->set_value(function());
+        }
+    });
+    return result.get();
+}
+
+void post_control(const std::shared_ptr<ipc::AsyncSerialExecutor>& executor,
+                  ipc::AsyncSerialExecutor::Handler handler)
+{
+    if (executor && handler)
+        executor->post(std::move(handler));
+}
+
+[[nodiscard]] bool can_transition(WorkerState from, WorkerState to) noexcept
+{
+    if (from == to)
+        return true;
+    switch (from) {
+    case WorkerState::Starting:
+        return to == WorkerState::Handshaking || to == WorkerState::Unhealthy
+            || to == WorkerState::Exited || to == WorkerState::Stopping;
+    case WorkerState::Handshaking:
+        return to == WorkerState::Ready || to == WorkerState::Unhealthy
+            || to == WorkerState::Exited || to == WorkerState::Stopping;
+    case WorkerState::Ready:
+        return to == WorkerState::Unhealthy || to == WorkerState::Exited
+            || to == WorkerState::Stopping;
+    case WorkerState::Unhealthy:
+        return to == WorkerState::Exited || to == WorkerState::Stopping;
+    case WorkerState::Exited:
+        return to == WorkerState::Stopping || to == WorkerState::Stopped;
+    case WorkerState::Stopping:
+        return to == WorkerState::Stopped;
+    case WorkerState::Stopped:
+        return false;
+    }
+    return false;
+}
+
+[[nodiscard]] bool transition(WorkerInfo& worker, WorkerState next) noexcept
+{
+    if (!can_transition(worker.state, next))
+        return false;
+    worker.state = next;
+    worker.ready = next == WorkerState::Ready;
+    return true;
+}
+
 [[nodiscard]] core::Status validate_response(
     const protocol::v1::Envelope& response, std::string_view runtime_id,
-    std::string_view worker_id)
+    std::string_view supervisor_process_id, const WorkerInfo& worker)
 {
     if (!response.has_response()
         || response.runtime_instance_id() != runtime_id
-        || response.source_instance_id() != worker_id
+        || response.source_instance_id() != worker.process_instance_id
+        || response.target_instance_id() != supervisor_process_id
+        || response.worker_id() != worker.id
+        || response.worker_generation() != worker.generation
         || response.response().code() != protocol::v1::Response::OK) {
         return core::Status::error(core::ErrorCode::Protocol,
-                                   "worker response did not match the request");
+                                   "worker response identity or payload did not match");
     }
     return core::Status::ok();
 }
 
+[[nodiscard]] WorkerInfo* find_worker(
+    std::vector<WorkerInfo>& workers, std::string_view worker_id,
+    std::uint64_t generation, std::string_view process_instance_id) noexcept
+{
+    const auto found = std::find_if(workers.begin(), workers.end(),
+        [worker_id, generation, process_instance_id](const WorkerInfo& worker) {
+            return worker.id == worker_id && worker.generation == generation
+                && worker.process_instance_id == process_instance_id;
+        });
+    return found == workers.end() ? nullptr : &*found;
+}
+
 } // namespace
 
-struct Supervisor::WorkerSession
-{
+struct Supervisor::WorkerSession final {
     platform::Process process;
     ipc::LocalChannel server;
     std::shared_ptr<ipc::AsyncFramedChannel> channel;
@@ -55,69 +132,248 @@ struct Supervisor::WorkerSession
     bool heartbeat_pending{};
 };
 
-Supervisor::Supervisor() = default;
+struct Supervisor::SharedState final {
+    mutable std::mutex mutex;
+    std::string runtime_id;
+    std::string supervisor_process_id;
+    bool starting{};
+    bool running{};
+    ipc::AsyncTimerService::TimerId heartbeat_timer_id{};
+    std::vector<std::shared_ptr<WorkerSession>> sessions;
+    std::vector<WorkerInfo> workers;
+};
+
+Supervisor::Supervisor() : state_(std::make_shared<SharedState>()) {}
 
 Supervisor::~Supervisor()
 {
     (void)stop();
 }
 
+void Supervisor::schedule_heartbeat(
+    const std::shared_ptr<SharedState>& state,
+    const std::shared_ptr<ipc::AsyncSerialExecutor>& executor,
+    const std::shared_ptr<ipc::AsyncTimerService>& timers)
+{
+    {
+        std::lock_guard lock(state->mutex);
+        if (!state->running)
+            return;
+    }
+
+    const auto weak_state = std::weak_ptr<SharedState>{state};
+    const auto weak_executor = std::weak_ptr<ipc::AsyncSerialExecutor>{executor};
+    const auto timer_id = timers->schedule_after(kHeartbeatInterval,
+        [weak_state, weak_executor, timers] {
+            const auto callback_state = weak_state.lock();
+            const auto callback_executor = weak_executor.lock();
+            if (!callback_state || !callback_executor)
+                return;
+            post_control(callback_executor, [callback_state, callback_executor, timers] {
+                Supervisor::heartbeat_tick(callback_state, callback_executor, timers);
+            });
+        });
+    if (timer_id == 0)
+        return;
+
+    bool keep_timer{};
+    {
+        std::lock_guard lock(state->mutex);
+        if (state->running) {
+            state->heartbeat_timer_id = timer_id;
+            keep_timer = true;
+        }
+    }
+    if (!keep_timer)
+        timers->cancel(timer_id);
+}
+
+void Supervisor::heartbeat_tick(
+    const std::shared_ptr<SharedState>& state,
+    const std::shared_ptr<ipc::AsyncSerialExecutor>& executor,
+    const std::shared_ptr<ipc::AsyncTimerService>& timers)
+{
+    struct PendingHeartbeat final {
+        std::shared_ptr<WorkerSession> session;
+        protocol::v1::Envelope request;
+        std::uint64_t timestamp{};
+    };
+
+    std::vector<PendingHeartbeat> requests;
+    {
+        std::lock_guard lock(state->mutex);
+        state->heartbeat_timer_id = 0;
+        if (!state->running)
+            return;
+
+        for (const auto& session : state->sessions) {
+            const auto* worker = find_worker(state->workers, session->info.id,
+                session->info.generation, session->info.process_instance_id);
+            if (!worker || worker->state != WorkerState::Ready
+                || session->heartbeat_pending || !session->channel
+                || !session->channel->is_open())
+                continue;
+
+            auto request = ipc::make_envelope();
+            request.set_runtime_instance_id(state->runtime_id);
+            request.set_target_instance_id(session->info.process_instance_id);
+            request.set_worker_id(session->info.id);
+            request.set_worker_generation(session->info.generation);
+            const auto timestamp = monotonic_time_ns();
+            request.mutable_heartbeat()->set_monotonic_time_ns(timestamp);
+            session->heartbeat_pending = true;
+            requests.push_back({session, std::move(request), timestamp});
+        }
+    }
+
+    const auto weak_state = std::weak_ptr<SharedState>{state};
+    const auto weak_executor = std::weak_ptr<ipc::AsyncSerialExecutor>{executor};
+    for (auto& item : requests) {
+        const auto session = item.session;
+        const auto identity = session->info;
+        const auto runtime_id = state->runtime_id;
+        const auto supervisor_id = state->supervisor_process_id;
+        const auto timestamp = item.timestamp;
+        const auto send_status = session->channel->async_request(
+            item.request, kHeartbeatTimeout,
+            [weak_state, weak_executor, identity, runtime_id, supervisor_id, timestamp](
+                core::Status result, protocol::v1::Envelope response) mutable {
+                const auto completion_state = weak_state.lock();
+                const auto completion_executor = weak_executor.lock();
+                if (!completion_state || !completion_executor)
+                    return;
+                post_control(completion_executor,
+                    [completion_state, identity, runtime_id, supervisor_id, timestamp,
+                     result = std::move(result), response = std::move(response)]() mutable {
+                        std::lock_guard lock(completion_state->mutex);
+                        if (!completion_state->running)
+                            return;
+                        auto* worker = find_worker(completion_state->workers, identity.id,
+                            identity.generation, identity.process_instance_id);
+                        const auto session_it = std::find_if(
+                            completion_state->sessions.begin(), completion_state->sessions.end(),
+                            [&identity](const auto& candidate) {
+                                return candidate->info.id == identity.id
+                                    && candidate->info.generation == identity.generation
+                                    && candidate->info.process_instance_id
+                                        == identity.process_instance_id;
+                            });
+                        if (!worker || session_it == completion_state->sessions.end())
+                            return;
+                        (*session_it)->heartbeat_pending = false;
+                        const bool valid = result && response.has_heartbeat()
+                            && response.runtime_instance_id() == runtime_id
+                            && response.target_instance_id() == supervisor_id
+                            && response.source_instance_id() == identity.process_instance_id
+                            && response.worker_id() == identity.id
+                            && response.worker_generation() == identity.generation
+                            && response.heartbeat().monotonic_time_ns() == timestamp
+                            && response.heartbeat().process_state() == 1;
+                        if (!valid) {
+                            (void)transition(*worker, WorkerState::Unhealthy);
+                            return;
+                        }
+                        ++worker->heartbeat_count;
+                        worker->last_heartbeat_ns = monotonic_time_ns();
+                    });
+            });
+        if (!send_status) {
+            std::lock_guard lock(state->mutex);
+            session->heartbeat_pending = false;
+            auto* worker = find_worker(state->workers, identity.id,
+                identity.generation, identity.process_instance_id);
+            if (worker)
+                (void)transition(*worker, WorkerState::Unhealthy);
+        }
+    }
+
+    schedule_heartbeat(state, executor, timers);
+}
+
 core::Status Supervisor::start(std::string_view worker_executable,
                                std::size_t worker_count)
 {
-    std::lock_guard lifecycle_lock(lifecycle_mutex_);
-    {
-        std::lock_guard lock(mutex_);
-        if (running_ || !sessions_.empty())
-            return core::Status::error(core::ErrorCode::AlreadyExists,
-                                       "supervisor is already running");
-    }
+    std::unique_lock lifecycle_lock(lifecycle_mutex_);
     if (worker_executable.empty() || worker_count == 0 || worker_count > kMaximumWorkers) {
         return core::Status::error(core::ErrorCode::InvalidArgument,
                                    "worker executable or worker count is invalid");
+    }
+
+    {
+        std::lock_guard lock(state_->mutex);
+        if (state_->running || state_->starting || !state_->sessions.empty()
+            || io_runtime_.running()) {
+            return core::Status::error(core::ErrorCode::AlreadyExists,
+                                       "supervisor is already running");
+        }
     }
 
     auto status = io_runtime_.start(kIoThreadCount);
     if (!status)
         return status;
     timer_service_ = io_runtime_.make_timer_service();
-    if (!timer_service_) {
+    control_executor_ = io_runtime_.make_serial_executor();
+    if (!timer_service_ || !control_executor_) {
         io_runtime_.stop();
+        timer_service_.reset();
+        control_executor_.reset();
         return core::Status::error(core::ErrorCode::Internal,
-                                   "failed to create the I/O deadline service");
+                                   "failed to create Supervisor execution services");
     }
 
-    runtime_id_ = platform::make_process_instance_id();
-    workers_.clear();
-    const std::string executable(worker_executable);
+    const auto runtime_id = platform::make_process_instance_id();
+    const auto supervisor_process_id = platform::make_process_instance_id();
+    invoke_control(control_executor_, [state = state_, runtime_id, supervisor_process_id] {
+        std::lock_guard lock(state->mutex);
+        state->runtime_id = runtime_id;
+        state->supervisor_process_id = supervisor_process_id;
+        state->starting = true;
+        state->running = false;
+        state->workers.clear();
+        state->sessions.clear();
+    });
 
-    const auto fail_start = [this](core::Status failure) {
+    const auto fail_start = [this, &lifecycle_lock](core::Status failure) {
+        lifecycle_lock.unlock();
         (void)stop();
         return failure;
     };
 
+    const std::string executable(worker_executable);
     for (std::size_t index = 0; index < worker_count; ++index) {
-        auto session = std::make_unique<WorkerSession>();
+        auto session = std::make_shared<WorkerSession>();
+        const auto worker_id = "worker-" + std::to_string(index);
+        constexpr std::uint64_t initial_generation = 1;
         const auto endpoint = platform::default_endpoint_for_runtime(
-            runtime_id_ + "-" + std::to_string(index));
+            runtime_id + "-" + worker_id);
+
         status = session->server.listen(endpoint);
         if (!status)
             return fail_start(status);
 
         const platform::ProcessSpec spec{
-            executable, {"--endpoint", endpoint, "--runtime-id", runtime_id_}, {}};
+            executable,
+            {"--endpoint", endpoint, "--runtime-id", runtime_id,
+             "--worker-id", worker_id, "--generation",
+             std::to_string(initial_generation)},
+            {}};
         status = platform::Process::launch(spec, session->process);
         if (!status)
             return fail_start(status);
 
-        {
-            std::lock_guard lock(mutex_);
-            sessions_.push_back(std::move(session));
-        }
-        auto& current = *sessions_[index];
+        session->info.id = worker_id;
+        session->info.endpoint = endpoint;
+        session->info.pid = session->process.pid();
+        session->info.generation = initial_generation;
+        session->info.state = WorkerState::Starting;
+        invoke_control(control_executor_, [state = state_, session] {
+            std::lock_guard lock(state->mutex);
+            state->sessions.push_back(session);
+            state->workers.push_back(session->info);
+        });
 
         ipc::LocalChannel client;
-        status = current.server.accept(client, kConnectionTimeout);
+        status = session->server.accept(client, kConnectionTimeout);
         if (!status)
             return fail_start(status);
 
@@ -127,18 +383,39 @@ core::Status Supervisor::start(std::string_view worker_executable,
             return fail_start(status);
 
         if (!hello.has_handshake() || hello.protocol_major() != ipc::kProtocolMajor
-            || hello.runtime_instance_id() != runtime_id_
+            || hello.runtime_instance_id() != runtime_id
             || hello.source_instance_id().empty() || hello.handshake().role().empty()
             || hello.handshake().min_protocol_major() > ipc::kProtocolMajor
-            || hello.handshake().max_protocol_major() < ipc::kProtocolMajor) {
+            || hello.handshake().max_protocol_major() < ipc::kProtocolMajor
+            || hello.worker_id() != worker_id
+            || hello.worker_generation() != initial_generation) {
             return fail_start(core::Status::error(
                 core::ErrorCode::VersionMismatch,
-                "worker handshake is invalid or incompatible"));
+                "worker handshake identity or protocol range is invalid"));
         }
 
+        session->info.process_instance_id = hello.source_instance_id();
+        session->info.role = hello.handshake().role();
+        invoke_control(control_executor_, [state = state_, session] {
+            std::lock_guard lock(state->mutex);
+            const auto found = std::find_if(state->workers.begin(), state->workers.end(),
+                [&session](const WorkerInfo& worker) {
+                    return worker.id == session->info.id
+                        && worker.generation == session->info.generation;
+                });
+            if (found != state->workers.end()) {
+                (void)transition(*found, WorkerState::Handshaking);
+                found->process_instance_id = session->info.process_instance_id;
+                found->role = session->info.role;
+            }
+            (void)transition(session->info, WorkerState::Handshaking);
+        });
+
         auto acknowledgement = ipc::make_envelope();
-        acknowledgement.set_runtime_instance_id(runtime_id_);
+        acknowledgement.set_runtime_instance_id(runtime_id);
         acknowledgement.set_target_instance_id(hello.source_instance_id());
+        acknowledgement.set_worker_id(worker_id);
+        acknowledgement.set_worker_generation(initial_generation);
         auto* handshake = acknowledgement.mutable_handshake();
         handshake->set_min_protocol_major(ipc::kProtocolMajor);
         handshake->set_max_protocol_major(ipc::kProtocolMajor);
@@ -155,192 +432,103 @@ core::Status Supervisor::start(std::string_view worker_executable,
         if (!status)
             return fail_start(status);
 
-        current.info = {hello.source_instance_id(), hello.handshake().role(), endpoint,
-                        current.process.pid(), 0, 0, true};
-        {
-            std::lock_guard lock(mutex_);
-            workers_.push_back(current.info);
-        }
-        current.channel = std::make_shared<ipc::AsyncFramedChannel>(
+        session->channel = std::make_shared<ipc::AsyncFramedChannel>(
             std::move(stream), timer_service_);
-    }
 
-    {
-        std::lock_guard lock(mutex_);
-        running_ = true;
-    }
-
-    for (std::size_t index = 0; index < sessions_.size(); ++index) {
-        status = sessions_[index]->channel->start(
-            [this, index](core::Status read_status, protocol::v1::Envelope) {
+        const auto weak_state = std::weak_ptr<SharedState>{state_};
+        const auto weak_executor = std::weak_ptr<ipc::AsyncSerialExecutor>{control_executor_};
+        const auto identity = session->info;
+        status = session->channel->start(
+            [weak_state, weak_executor, identity](core::Status read_status,
+                                                   protocol::v1::Envelope) {
                 if (read_status)
                     return;
-                std::lock_guard lock(mutex_);
-                if (index < workers_.size())
-                    workers_[index].ready = false;
-                if (index < sessions_.size()) {
-                    sessions_[index]->info.ready = false;
-                    sessions_[index]->heartbeat_pending = false;
-                }
+                const auto state = weak_state.lock();
+                const auto executor = weak_executor.lock();
+                if (!state || !executor)
+                    return;
+                post_control(executor, [state, identity] {
+                    std::lock_guard lock(state->mutex);
+                    if (!state->running && !state->starting)
+                        return;
+                    auto* worker = find_worker(state->workers, identity.id,
+                        identity.generation, identity.process_instance_id);
+                    if (worker)
+                        (void)transition(*worker, WorkerState::Unhealthy);
+                });
             });
         if (!status)
             return fail_start(status);
+
+        invoke_control(control_executor_, [state = state_, session] {
+            std::lock_guard lock(state->mutex);
+            const auto found = std::find_if(state->workers.begin(), state->workers.end(),
+                [&session](const WorkerInfo& worker) {
+                    return worker.id == session->info.id
+                        && worker.generation == session->info.generation;
+                });
+            if (found != state->workers.end())
+                (void)transition(*found, WorkerState::Ready);
+            (void)transition(session->info, WorkerState::Ready);
+        });
     }
 
-    schedule_heartbeat();
+    invoke_control(control_executor_, [state = state_] {
+        std::lock_guard lock(state->mutex);
+        state->starting = false;
+        state->running = true;
+    });
+    invoke_control(control_executor_, [state = state_, executor = control_executor_,
+                                       timers = timer_service_] {
+        Supervisor::schedule_heartbeat(state, executor, timers);
+    });
     return core::Status::ok();
-}
-
-void Supervisor::schedule_heartbeat()
-{
-    std::shared_ptr<ipc::AsyncTimerService> timers;
-    {
-        std::lock_guard lock(mutex_);
-        if (!running_ || !timer_service_)
-            return;
-        timers = timer_service_;
-    }
-
-    const auto timer_id = timers->schedule_after(
-        kHeartbeatInterval, [this] { heartbeat_tick(); });
-    if (timer_id == 0)
-        return;
-
-    bool keep_timer{};
-    {
-        std::lock_guard lock(mutex_);
-        if (running_) {
-            heartbeat_timer_id_ = timer_id;
-            keep_timer = true;
-        }
-    }
-    if (!keep_timer)
-        timers->cancel(timer_id);
-}
-
-void Supervisor::heartbeat_tick()
-{
-    struct PendingHeartbeat final {
-        std::size_t index{};
-        std::shared_ptr<ipc::AsyncFramedChannel> channel;
-        protocol::v1::Envelope request;
-        std::string worker_id;
-        std::uint64_t timestamp{};
-    };
-
-    std::vector<PendingHeartbeat> requests;
-    {
-        std::lock_guard lock(mutex_);
-        heartbeat_timer_id_ = 0;
-        if (!running_)
-            return;
-
-        for (std::size_t index = 0; index < sessions_.size(); ++index) {
-            auto& session = *sessions_[index];
-            if (index >= workers_.size() || !workers_[index].ready
-                || session.heartbeat_pending || !session.channel
-                || !session.channel->is_open())
-                continue;
-            if (!session.process.running()) {
-                workers_[index].ready = false;
-                session.info.ready = false;
-                continue;
-            }
-
-            auto request = ipc::make_envelope();
-            request.set_runtime_instance_id(runtime_id_);
-            request.set_target_instance_id(session.info.id);
-            const auto timestamp = monotonic_time_ns();
-            request.mutable_heartbeat()->set_monotonic_time_ns(timestamp);
-            session.heartbeat_pending = true;
-            requests.push_back({index, session.channel, std::move(request),
-                                session.info.id, timestamp});
-        }
-    }
-
-    const auto runtime_id = runtime_id_;
-    for (auto& item : requests) {
-        const auto index = item.index;
-        const auto worker_id = item.worker_id;
-        const auto timestamp = item.timestamp;
-        const auto send_status = item.channel->async_request(
-            item.request, kHeartbeatTimeout,
-            [this, index, worker_id, runtime_id, timestamp](
-                core::Status result, protocol::v1::Envelope response) {
-                std::lock_guard lock(mutex_);
-                if (index >= sessions_.size() || index >= workers_.size())
-                    return;
-                auto& session = *sessions_[index];
-                session.heartbeat_pending = false;
-                if (!running_)
-                    return;
-
-                const bool valid = result && response.has_heartbeat()
-                    && response.runtime_instance_id() == runtime_id
-                    && response.source_instance_id() == worker_id
-                    && response.heartbeat().monotonic_time_ns() == timestamp
-                    && response.heartbeat().process_state() == 1;
-                if (!valid) {
-                    workers_[index].ready = false;
-                    session.info.ready = false;
-                    return;
-                }
-
-                const auto now = monotonic_time_ns();
-                ++workers_[index].heartbeat_count;
-                workers_[index].last_heartbeat_ns = now;
-                session.info.heartbeat_count = workers_[index].heartbeat_count;
-                session.info.last_heartbeat_ns = now;
-            });
-        if (!send_status) {
-            std::lock_guard lock(mutex_);
-            if (index < sessions_.size() && index < workers_.size()) {
-                sessions_[index]->heartbeat_pending = false;
-                sessions_[index]->info.ready = false;
-                workers_[index].ready = false;
-            }
-        }
-    }
-
-    schedule_heartbeat();
 }
 
 std::vector<WorkerInfo> Supervisor::workers() const
 {
-    std::lock_guard lock(mutex_);
-    return workers_;
+    std::lock_guard lock(state_->mutex);
+    return state_->workers;
 }
 
 core::Status Supervisor::ping(std::size_t index)
 {
-    std::shared_ptr<ipc::AsyncFramedChannel> channel;
-    std::string worker_id;
-    std::string runtime_id;
-    {
-        std::lock_guard lock(mutex_);
-        if (!running_ || index >= workers_.size() || index >= sessions_.size()
-            || !workers_[index].ready || !sessions_[index]->channel
-            || !sessions_[index]->channel->is_open()) {
-            return core::Status::error(core::ErrorCode::NotFound,
-                                       "ready worker not found");
-        }
-        channel = sessions_[index]->channel;
-        worker_id = workers_[index].id;
-        runtime_id = runtime_id_;
-    }
+    struct RequestTarget final {
+        std::shared_ptr<ipc::AsyncFramedChannel> channel;
+        std::string runtime_id;
+        std::string supervisor_process_id;
+        WorkerInfo worker;
+    };
+
+    const auto target = [&]() -> std::optional<RequestTarget> {
+        std::lock_guard lock(state_->mutex);
+        if (!state_->running || index >= state_->workers.size()
+            || index >= state_->sessions.size() || !state_->workers[index].ready)
+            return std::nullopt;
+        const auto& session = state_->sessions[index];
+        if (!session->channel || !session->channel->is_open())
+            return std::nullopt;
+        return RequestTarget{session->channel, state_->runtime_id,
+                             state_->supervisor_process_id, state_->workers[index]};
+    }();
+    if (!target)
+        return core::Status::error(core::ErrorCode::NotFound, "ready worker not found");
 
     auto command = ipc::make_envelope();
-    command.set_runtime_instance_id(runtime_id);
-    command.set_target_instance_id(worker_id);
+    command.set_runtime_instance_id(target->runtime_id);
+    command.set_target_instance_id(target->worker.process_instance_id);
+    command.set_worker_id(target->worker.id);
+    command.set_worker_generation(target->worker.generation);
     command.mutable_command()->set_kind(protocol::v1::Command::PING);
     command.mutable_command()->set_name("ping");
 
     auto completion = std::make_shared<std::promise<core::Status>>();
     auto completed = std::make_shared<std::atomic_bool>(false);
     auto result = completion->get_future();
-    auto status = channel->async_request(
+    auto status = target->channel->async_request(
         command, kRequestTimeout,
-        [completion, completed, runtime_id, worker_id](
+        [completion, completed, runtime_id = target->runtime_id,
+         supervisor_id = target->supervisor_process_id, worker = target->worker](
             core::Status request_status, protocol::v1::Envelope response) {
             if (completed->exchange(true))
                 return;
@@ -348,17 +536,18 @@ core::Status Supervisor::ping(std::size_t index)
                 completion->set_value(std::move(request_status));
                 return;
             }
-            completion->set_value(validate_response(response, runtime_id, worker_id));
+            completion->set_value(validate_response(
+                response, runtime_id, supervisor_id, worker));
         });
     if (!status)
         return status;
     if (result.wait_for(kRequestWaitTimeout) != std::future_status::ready) {
-        (void)channel->cancel_request(command.message_id());
+        (void)target->channel->cancel_request(command.message_id());
         return core::Status::error(
             core::ErrorCode::Timeout,
             "worker ping wait expired without request completion (message_id="
                 + std::to_string(command.message_id())
-                + ", channel_open=" + (channel->is_open() ? "true" : "false") + ")");
+                + ", channel_open=" + (target->channel->is_open() ? "true" : "false") + ")");
     }
     return result.get();
 }
@@ -366,50 +555,53 @@ core::Status Supervisor::ping(std::size_t index)
 core::Status Supervisor::stop()
 {
     std::lock_guard lifecycle_lock(lifecycle_mutex_);
-    std::vector<std::shared_ptr<ipc::AsyncFramedChannel>> channels;
-    std::shared_ptr<ipc::AsyncTimerService> timers;
-    ipc::AsyncTimerService::TimerId timer_id{};
-    {
-        std::lock_guard lock(mutex_);
-        if (!running_ && sessions_.empty() && !io_runtime_.running())
-            return core::Status::ok();
-        running_ = false;
-        timer_id = std::exchange(heartbeat_timer_id_, 0);
-        timers = timer_service_;
-        channels.reserve(sessions_.size());
-        for (const auto& session : sessions_) {
-            if (session->channel)
-                channels.push_back(session->channel);
-        }
+    if (!control_executor_) {
+        std::lock_guard lock(state_->mutex);
+        return state_->sessions.empty() ? core::Status::ok()
+            : core::Status::error(core::ErrorCode::Internal,
+                                  "Supervisor control executor is unavailable");
     }
 
-    if (timers && timer_id != 0)
-        timers->cancel(timer_id);
+    const auto timers = timer_service_;
+    const auto snapshot = invoke_control(control_executor_, [state = state_] {
+        std::lock_guard lock(state->mutex);
+        state->running = false;
+        state->starting = false;
+        for (auto& worker : state->workers)
+            (void)transition(worker, WorkerState::Stopping);
+        const auto timer_id = std::exchange(state->heartbeat_timer_id, 0);
+        return std::pair{timer_id, state->sessions};
+    });
+    if (timers && snapshot.first != 0)
+        timers->cancel(snapshot.first);
 
     auto first_error = core::Status::ok();
     std::vector<std::future<core::Status>> shutdown_results;
-    shutdown_results.reserve(sessions_.size());
+    shutdown_results.reserve(snapshot.second.size());
 
-    for (std::size_t index = 0; index < sessions_.size(); ++index) {
-        auto& session = *sessions_[index];
-        if (!session.process.valid() || !session.process.running()
-            || !session.channel || !session.channel->is_open() || session.info.id.empty())
+    const auto runtime_id = state_->runtime_id;
+    const auto supervisor_id = state_->supervisor_process_id;
+    for (const auto& session : snapshot.second) {
+        if (!session->process.valid() || !session->process.running()
+            || !session->channel || !session->channel->is_open()
+            || session->info.process_instance_id.empty())
             continue;
 
         auto command = ipc::make_envelope();
-        command.set_runtime_instance_id(runtime_id_);
-        command.set_target_instance_id(session.info.id);
+        command.set_runtime_instance_id(runtime_id);
+        command.set_target_instance_id(session->info.process_instance_id);
+        command.set_worker_id(session->info.id);
+        command.set_worker_generation(session->info.generation);
         command.mutable_command()->set_kind(protocol::v1::Command::SHUTDOWN);
         command.mutable_command()->set_name("shutdown");
 
         auto completion = std::make_shared<std::promise<core::Status>>();
         auto completed = std::make_shared<std::atomic_bool>(false);
         shutdown_results.push_back(completion->get_future());
-        const auto worker_id = session.info.id;
-        const auto runtime_id = runtime_id_;
-        const auto status = session.channel->async_request(
+        const auto worker = session->info;
+        const auto status = session->channel->async_request(
             command, kRequestTimeout,
-            [completion, completed, worker_id, runtime_id](
+            [completion, completed, worker, runtime_id, supervisor_id](
                 core::Status request_status, protocol::v1::Envelope response) {
                 if (completed->exchange(true))
                     return;
@@ -417,7 +609,8 @@ core::Status Supervisor::stop()
                     completion->set_value(std::move(request_status));
                     return;
                 }
-                completion->set_value(validate_response(response, runtime_id, worker_id));
+                completion->set_value(validate_response(
+                    response, runtime_id, supervisor_id, worker));
             });
         if (!status) {
             if (!completed->exchange(true))
@@ -439,12 +632,12 @@ core::Status Supervisor::stop()
             first_error = std::move(status);
     }
 
-    for (const auto& channel : channels)
-        channel->close();
-    io_runtime_.stop();
-    timer_service_.reset();
+    for (const auto& session : snapshot.second) {
+        if (session->channel)
+            session->channel->close();
+    }
 
-    for (auto& session : sessions_) {
+    for (const auto& session : snapshot.second) {
         if (session->process.valid() && session->process.running()) {
             int exit_code{};
             auto wait_status = session->process.wait(kGracefulShutdownMs, exit_code);
@@ -461,14 +654,16 @@ core::Status Supervisor::stop()
         }
     }
 
-    {
-        std::lock_guard lock(mutex_);
-        for (auto& session : sessions_)
-            session->info.ready = false;
-        for (auto& worker : workers_)
-            worker.ready = false;
-        sessions_.clear();
-    }
+    invoke_control(control_executor_, [state = state_] {
+        std::lock_guard lock(state->mutex);
+        for (auto& worker : state->workers)
+            (void)transition(worker, WorkerState::Stopped);
+        state->sessions.clear();
+    });
+
+    io_runtime_.stop();
+    timer_service_.reset();
+    control_executor_.reset();
     return first_error;
 }
 

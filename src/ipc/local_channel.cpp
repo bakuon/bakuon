@@ -106,6 +106,24 @@ private:
     bool active_{true};
 };
 
+
+class AsioSerialExecutorImpl final : public AsyncSerialExecutor {
+public:
+    explicit AsioSerialExecutorImpl(boost::asio::io_context& io)
+        : strand_(boost::asio::make_strand(io))
+    {
+    }
+
+    void post(Handler handler) override
+    {
+        if (handler)
+            boost::asio::post(strand_, std::move(handler));
+    }
+
+private:
+    boost::asio::strand<boost::asio::io_context::executor_type> strand_;
+};
+
 struct AsyncIoRuntime::Impl final {
     using WorkGuard = boost::asio::executor_work_guard<
         boost::asio::io_context::executor_type>;
@@ -171,6 +189,13 @@ std::shared_ptr<AsyncTimerService> AsyncIoRuntime::make_timer_service()
     if (!impl_->timers || !impl_->timers->active())
         impl_->timers = std::make_shared<AsioTimerServiceImpl>(impl_->io);
     return impl_->timers;
+}
+
+std::shared_ptr<AsyncSerialExecutor> AsyncIoRuntime::make_serial_executor()
+{
+    if (!running())
+        return {};
+    return std::make_shared<AsioSerialExecutorImpl>(impl_->io);
 }
 
 struct LocalChannel::Impl final {

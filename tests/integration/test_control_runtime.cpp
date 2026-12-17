@@ -8,9 +8,9 @@
 #include <cstdlib>
 #include <future>
 #include <iostream>
+#include <memory>
 #include <thread>
 #include <vector>
-#include <memory>
 
 #if defined(_WIN32)
 #    define NOMINMAX
@@ -56,7 +56,6 @@ bool test_receive_timeout()
     return status.code == bakuon::core::ErrorCode::Timeout;
 }
 
-
 bool terminate_worker(unsigned long pid)
 {
 #if defined(_WIN32)
@@ -86,8 +85,8 @@ bool wait_until_worker_unready(bakuon::supervisor::Supervisor& runtime,
 
 int main(int argc, char** argv)
 {
-    if (argc != 3)
-        return fail("expected normal and heartbeat-fault worker executable paths");
+    if (argc != 4)
+        return fail("expected normal, heartbeat-fault and stale-generation worker paths");
     if (!test_accept_timeout())
         return fail("accept timeout was not reported");
     if (!test_receive_timeout())
@@ -102,9 +101,13 @@ int main(int argc, char** argv)
     auto workers = runtime.workers();
     if (workers.size() != worker_count)
         return fail("supervisor registered an unexpected worker count");
-    for (const auto& worker : workers) {
-        if (!worker.ready || worker.pid == 0 || worker.id.empty())
-            return fail("worker registration state is invalid");
+    for (std::size_t index = 0; index < workers.size(); ++index) {
+        const auto& worker = workers[index];
+        if (!worker.ready || worker.state != bakuon::supervisor::WorkerState::Ready
+            || worker.pid == 0 || worker.id != "worker-" + std::to_string(index)
+            || worker.process_instance_id.empty() || worker.generation != 1U) {
+            return fail("worker logical identity, generation or registration state is invalid");
+        }
     }
 
     std::this_thread::sleep_for(std::chrono::milliseconds{1400});
@@ -126,7 +129,7 @@ int main(int argc, char** argv)
         if (!status) {
             std::cerr << "FAIL: concurrent worker Ping/Pong round trip failed: "
                       << status.message << " (code="
-                      << static_cast<std::uint32_t>(status.code) << ")\\n";
+                      << static_cast<std::uint32_t>(status.code) << ")\n";
             return EXIT_FAILURE;
         }
     }
@@ -163,8 +166,8 @@ int main(int argc, char** argv)
 
     workers = runtime.workers();
     for (const auto& worker : workers) {
-        if (worker.ready)
-            return fail("worker remained marked ready after shutdown");
+        if (worker.ready || worker.state != bakuon::supervisor::WorkerState::Stopped)
+            return fail("worker did not reach Stopped after shutdown");
     }
 
     bakuon::supervisor::Supervisor heartbeat_fault_runtime;
@@ -176,7 +179,8 @@ int main(int argc, char** argv)
         return fail("heartbeat timeout did not mark the unresponsive worker unready");
     }
     const auto fault_workers = heartbeat_fault_runtime.workers();
-    if (fault_workers.size() != 1U || fault_workers.front().heartbeat_count != 0U) {
+    if (fault_workers.size() != 1U || fault_workers.front().heartbeat_count != 0U
+        || fault_workers.front().state != bakuon::supervisor::WorkerState::Unhealthy) {
         (void)heartbeat_fault_runtime.stop();
         return fail("heartbeat fault-injection worker unexpectedly completed a heartbeat");
     }
@@ -184,6 +188,25 @@ int main(int argc, char** argv)
     if (!status)
         return fail("heartbeat fault-injection runtime did not shut down cleanly");
 
-    std::cout << "Control IPC heartbeat, fault-injection and multi-worker checks passed\n";
+    bakuon::supervisor::Supervisor stale_generation_runtime;
+    status = stale_generation_runtime.start(argv[3], 1U);
+    if (!status)
+        return fail("supervisor failed to launch stale-generation test worker");
+    if (!wait_until_worker_unready(stale_generation_runtime, 0U)) {
+        (void)stale_generation_runtime.stop();
+        return fail("stale-generation heartbeat response was not rejected");
+    }
+    const auto stale_workers = stale_generation_runtime.workers();
+    if (stale_workers.size() != 1U
+        || stale_workers.front().state != bakuon::supervisor::WorkerState::Unhealthy
+        || stale_workers.front().heartbeat_count != 0U) {
+        (void)stale_generation_runtime.stop();
+        return fail("stale-generation response changed current Worker health");
+    }
+    status = stale_generation_runtime.stop();
+    if (!status)
+        return fail("stale-generation test runtime did not shut down cleanly");
+
+    std::cout << "Control IPC identity, generation fencing, heartbeat and shutdown checks passed\n";
     return EXIT_SUCCESS;
 }

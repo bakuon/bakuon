@@ -12,6 +12,8 @@ message Envelope {
   string runtime_instance_id = 5;
   string source_instance_id = 6;
   string target_instance_id = 7;
+  string worker_id = 8;
+  uint64 worker_generation = 9;
   oneof body {
     Handshake handshake = 20;
     Command command = 21;

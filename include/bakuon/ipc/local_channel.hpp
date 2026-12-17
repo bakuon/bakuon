@@ -6,6 +6,7 @@
 
 #include <chrono>
 #include <cstdint>
+#include <functional>
 #include <memory>
 #include <string_view>
 
@@ -18,6 +19,14 @@ inline constexpr auto kDefaultConnectTimeout = std::chrono::seconds{5};
 inline constexpr auto kDefaultAcceptTimeout = std::chrono::seconds{5};
 inline constexpr auto kDefaultSendTimeout = std::chrono::seconds{5};
 inline constexpr auto kInfiniteReceiveTimeout = std::chrono::milliseconds::max();
+
+class AsyncSerialExecutor {
+public:
+    using Handler = std::function<void()>;
+
+    virtual ~AsyncSerialExecutor() = default;
+    virtual void post(Handler handler) = 0;
+};
 
 class AsyncIoRuntime final {
 public:
@@ -34,6 +43,7 @@ public:
     void stop() noexcept;
     [[nodiscard]] bool running() const noexcept;
     [[nodiscard]] std::shared_ptr<AsyncTimerService> make_timer_service();
+    [[nodiscard]] std::shared_ptr<AsyncSerialExecutor> make_serial_executor();
 
 private:
     struct Impl;

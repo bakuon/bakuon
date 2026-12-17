@@ -19,13 +19,13 @@ This matrix records the P0 asynchronous control-plane implementation. It does no
 | Supervisor heartbeat and concurrent Worker requests | Control integration test exercises multi-Worker heartbeat and PING | Implemented |
 | Worker process exit changes readiness | Control integration test terminates a live Worker and waits for unready state | Implemented |
 | Concurrent idempotent shutdown | Control integration test calls `stop()` from two threads | Implemented |
-| Heartbeat timeout fault injection | Dedicated worker executable intentionally drops heartbeat responses; integration test verifies readiness is revoked | Added; local build/test blocked by missing required dependencies |
-| Timeout/cancel/disconnect/close terminal race | Controlled stream/timer stress test races all terminal paths for 256 iterations and checks exactly-once completion | Added; local build/test blocked by missing required dependencies |
-| Write failure/close queue drain race | Controlled stream stress test races write failure against close for 256 iterations and checks all queued completions | Added; local build/test blocked by missing required dependencies |
-| Partial write queue ordering | Controlled stream completes writes in 2-byte fragments and verifies concatenated frame order | Added; local build/test blocked by missing required dependencies |
-| Supervisor shutdown with in-flight requests | Control integration test starts 32 concurrent PING requests while two threads call `stop()` | Added; local build/test blocked by missing required dependencies |
+| Heartbeat timeout fault injection | Dedicated worker executable intentionally drops heartbeat responses; integration test verifies readiness is revoked | Added; project owner reports Linux GCC/Clang and Windows MSVC CI build/tests passed; macOS build failure remains open |
+| Timeout/cancel/disconnect/close terminal race | Controlled stream/timer stress test races all terminal paths for 256 iterations and checks exactly-once completion | Added; project owner reports Linux GCC/Clang and Windows MSVC CI build/tests passed; macOS build failure remains open |
+| Write failure/close queue drain race | Controlled stream stress test races write failure against close for 256 iterations and checks all queued completions | Added; project owner reports Linux GCC/Clang and Windows MSVC CI build/tests passed; macOS build failure remains open |
+| Partial write queue ordering | Controlled stream completes writes in 2-byte fragments and verifies concatenated frame order | Added; project owner reports Linux GCC/Clang and Windows MSVC CI build/tests passed; macOS build failure remains open |
+| Supervisor shutdown concurrent with Ping calls | Control integration test races 32 concurrent PING calls with two stop callers | Added; project owner reports Linux GCC/Clang and Windows MSVC CI build/tests passed; macOS build failure remains open |
 | OS-specific transport isolation | CMake selects Windows Named Pipe or POSIX Unix socket translation unit | Implemented |
-| macOS process ID declaration | POSIX platform source includes `unistd.h` | Fix committed; CI verification pending |
+| macOS process ID declaration | POSIX platform source includes `unistd.h` | macOS CI build failure remains unresolved; tracked as a P0.2 follow-up |
 
 ## CI matrix
 
@@ -34,9 +34,9 @@ Every implementation commit triggers the repository `c++ ci` pull-request workfl
 - Ubuntu 24.04 / GCC
 - Ubuntu 24.04 / Clang
 - Windows 2022 / MSVC
-- macOS 14 / Apple Clang
+- macOS 15 / Apple Clang
 
-A commit is accepted only when all required jobs for the commit are green. The platform validation table is updated from actual job results, not from workflow dispatch or queue status alone.
+P0.1 is accepted by project-owner decision with Linux GCC/Clang and Windows MSVC build/tests reported green; macOS 15 build failure is explicitly deferred to the P0.2 implementation branch and must be closed with an actual successful rerun before cross-platform lifecycle validation is marked complete. The platform validation table is updated from actual job results, not from workflow dispatch or queue status alone.
 
 ## Follow-on gaps (not part of this acceptance claim)
 

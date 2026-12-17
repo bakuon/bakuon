@@ -14,14 +14,27 @@
 
 namespace bakuon::supervisor {
 
+enum class WorkerState : std::uint8_t {
+    Starting,
+    Handshaking,
+    Ready,
+    Unhealthy,
+    Exited,
+    Stopping,
+    Stopped
+};
+
 struct WorkerInfo
 {
     std::string id;
+    std::string process_instance_id;
     std::string role;
     std::string endpoint;
     unsigned long pid{};
+    std::uint64_t generation{};
     std::uint64_t heartbeat_count{};
     std::uint64_t last_heartbeat_ns{};
+    WorkerState state{WorkerState::Starting};
     bool ready{};
 };
 
@@ -44,22 +57,25 @@ public:
 
 private:
     struct WorkerSession;
-
-    void schedule_heartbeat();
-    void heartbeat_tick();
+    struct SharedState;
 
     static constexpr std::chrono::milliseconds kHeartbeatInterval{500};
     static constexpr std::chrono::milliseconds kHeartbeatTimeout{1000};
 
-    std::string runtime_id_;
+    static void schedule_heartbeat(
+        const std::shared_ptr<SharedState>& state,
+        const std::shared_ptr<ipc::AsyncSerialExecutor>& executor,
+        const std::shared_ptr<ipc::AsyncTimerService>& timers);
+    static void heartbeat_tick(
+        const std::shared_ptr<SharedState>& state,
+        const std::shared_ptr<ipc::AsyncSerialExecutor>& executor,
+        const std::shared_ptr<ipc::AsyncTimerService>& timers);
+
+    std::shared_ptr<SharedState> state_;
     std::mutex lifecycle_mutex_;
-    mutable std::mutex mutex_;
     ipc::AsyncIoRuntime io_runtime_;
     std::shared_ptr<ipc::AsyncTimerService> timer_service_;
-    ipc::AsyncTimerService::TimerId heartbeat_timer_id_{};
-    bool running_{};
-    std::vector<std::unique_ptr<WorkerSession>> sessions_;
-    std::vector<WorkerInfo> workers_;
+    std::shared_ptr<ipc::AsyncSerialExecutor> control_executor_;
 };
 
 } // namespace bakuon::supervisor
