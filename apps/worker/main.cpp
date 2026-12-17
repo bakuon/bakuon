@@ -25,7 +25,8 @@ constexpr auto kReconnectRetryDelay = 50ms;
 [[nodiscard]] bakuon::core::Status establish_channel(
     bakuon::ipc::LocalChannel& channel, std::string_view endpoint,
     std::string_view runtime_id, std::string_view worker_id,
-    std::uint64_t generation, std::chrono::milliseconds connect_timeout,
+    std::uint64_t generation, std::string& supervisor_instance_id,
+    std::chrono::milliseconds connect_timeout,
     std::chrono::milliseconds handshake_timeout)
 {
     auto status = channel.connect(endpoint, connect_timeout);
@@ -62,7 +63,11 @@ constexpr auto kReconnectRetryDelay = 50ms;
                              handshake_timeout);
     if (!status || !acknowledgement.has_handshake()
         || acknowledgement.protocol_major() != bakuon::ipc::kProtocolMajor
+        || acknowledgement.protocol_minor() < bakuon::ipc::kProtocolMinor
         || acknowledgement.runtime_instance_id() != runtime_id
+        || acknowledgement.source_instance_id().empty()
+        || (!supervisor_instance_id.empty()
+            && acknowledgement.source_instance_id() != supervisor_instance_id)
         || acknowledgement.target_instance_id() != hello.source_instance_id()
         || acknowledgement.worker_id() != worker_id
         || acknowledgement.worker_generation() != generation
@@ -70,6 +75,7 @@ constexpr auto kReconnectRetryDelay = 50ms;
         return bakuon::core::Status::error(
             bakuon::core::ErrorCode::Protocol, "Supervisor handshake acknowledgement is invalid");
     }
+    supervisor_instance_id = acknowledgement.source_instance_id();
     return bakuon::core::Status::ok();
 #endif
 }
@@ -77,14 +83,15 @@ constexpr auto kReconnectRetryDelay = 50ms;
 [[nodiscard]] bakuon::core::Status reconnect_channel(
     bakuon::ipc::LocalChannel& channel, std::string_view endpoint,
     std::string_view runtime_id, std::string_view worker_id,
-    std::uint64_t generation)
+    std::uint64_t generation, std::string& supervisor_instance_id)
 {
     channel = bakuon::ipc::LocalChannel{};
     const auto deadline = std::chrono::steady_clock::now() + kReconnectWindow;
     while (std::chrono::steady_clock::now() < deadline) {
         bakuon::ipc::LocalChannel candidate;
         const auto status = establish_channel(candidate, endpoint, runtime_id, worker_id,
-            generation, kReconnectConnectTimeout, kReconnectHandshakeTimeout);
+            generation, supervisor_instance_id,
+            kReconnectConnectTimeout, kReconnectHandshakeTimeout);
         if (status) {
             channel = std::move(candidate);
             return bakuon::core::Status::ok();
@@ -125,7 +132,9 @@ int main(int argc, char** argv)
         return 2;
 
     bakuon::ipc::LocalChannel channel;
+    std::string supervisor_instance_id;
     auto status = establish_channel(channel, endpoint, runtime_id, worker_id, generation,
+                                    supervisor_instance_id,
                                     kInitialConnectTimeout, kInitialHandshakeTimeout);
     if (!status) {
         std::cerr << status.message << '\n';
@@ -144,7 +153,7 @@ int main(int argc, char** argv)
         bakuon::protocol::v1::Envelope request;
         status = channel.receive(request);
         if (!status) {
-            status = reconnect_channel(channel, endpoint, runtime_id, worker_id, generation);
+            status = reconnect_channel(channel, endpoint, runtime_id, worker_id, generation, supervisor_instance_id);
             if (!status) {
                 std::cerr << status.message << '\n';
                 return 6;
@@ -177,7 +186,7 @@ int main(int argc, char** argv)
             response.mutable_heartbeat()->set_process_state(1);
             status = channel.send(response);
             if (!status) {
-                status = reconnect_channel(channel, endpoint, runtime_id, worker_id, generation);
+                status = reconnect_channel(channel, endpoint, runtime_id, worker_id, generation, supervisor_instance_id);
                 if (!status)
                     return 8;
             }
@@ -194,7 +203,7 @@ int main(int argc, char** argv)
 #if defined(BAKUON_TEST_DISCONNECT_ON_FIRST_PING)
         if (is_ping && !disconnected_once) {
             disconnected_once = true;
-            status = reconnect_channel(channel, endpoint, runtime_id, worker_id, generation);
+            status = reconnect_channel(channel, endpoint, runtime_id, worker_id, generation, supervisor_instance_id);
             if (!status)
                 return 9;
             continue;
@@ -222,7 +231,7 @@ int main(int argc, char** argv)
 
         status = channel.send(response);
         if (!status) {
-            status = reconnect_channel(channel, endpoint, runtime_id, worker_id, generation);
+            status = reconnect_channel(channel, endpoint, runtime_id, worker_id, generation, supervisor_instance_id);
             if (!status)
                 return 8;
         }
