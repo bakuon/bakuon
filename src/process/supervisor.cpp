@@ -744,8 +744,10 @@ void Supervisor::reconnect_monitor(
                 if (!launch_status_update) {
                     (void)session->process.terminate();
                     int exit_code{};
-                    (void)session->process.wait(kForcedShutdownMs, exit_code);
-                    session->process = platform::Process{};
+                    const auto wait_status =
+                        session->process.wait(kForcedShutdownMs, exit_code);
+                    if (wait_status)
+                        session->process = platform::Process{};
                     return;
                 }
             }
