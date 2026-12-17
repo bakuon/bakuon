@@ -1110,10 +1110,6 @@ core::Status Supervisor::recover_worker(std::string_view worker_id)
         if (worker_it->state != WorkerState::Failed)
             return core::Status::error(core::ErrorCode::InvalidArgument,
                                        "manual recovery is only valid for Failed Workers");
-        if ((*session_it)->process.valid())
-            return core::Status::error(core::ErrorCode::Busy,
-                                       "Failed Worker process has not been reaped");
-
         auto policy = RestartPolicy::create((*session_it)->restart_policy_config);
         if (!policy)
             return core::Status::error(core::ErrorCode::InvalidArgument,
