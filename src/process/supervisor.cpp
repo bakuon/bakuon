@@ -8,6 +8,7 @@
 #include <algorithm>
 #include <atomic>
 #include <chrono>
+#include <cstdlib>
 #include <future>
 #include <iterator>
 #include <limits>
@@ -707,7 +708,19 @@ void Supervisor::reconnect_monitor(
                 *std::next(generation_arg) = std::to_string(next_generation);
 
                 platform::Process replacement;
-                auto launch_status = platform::Process::launch(spec, replacement);
+                core::Status launch_status;
+#if defined(BAKUON_TEST_FAULT_INJECTION)
+                const auto* failed_worker_id =
+                    std::getenv("BAKUON_TEST_FAIL_REPLACEMENT_LAUNCH");
+                if (failed_worker_id != nullptr && session->info.id == failed_worker_id) {
+                    launch_status = core::Status::error(
+                        core::ErrorCode::Internal, "injected Worker replacement launch failure");
+                } else {
+                    launch_status = platform::Process::launch(spec, replacement);
+                }
+#else
+                launch_status = platform::Process::launch(spec, replacement);
+#endif
                 if (!launch_status) {
                     (void)invoke_control(executor, [state, session] {
                         std::lock_guard lock(state->mutex);
