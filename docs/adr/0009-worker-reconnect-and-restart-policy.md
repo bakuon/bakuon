@@ -41,6 +41,10 @@ Recovery must not confuse a transient control-channel interruption with process 
 - Unknown request outcomes are not replayed automatically.
 - Linux GCC/Clang, Windows MSVC, and macOS Apple Clang CI results are recorded independently.
 
-## Current implementation boundary
+## P0.3b implementation boundary
 
-P0.3a introduces only the standalone policy primitive and its unit tests. It does not claim that Supervisor reconnect or automatic process replacement is implemented. Those remain P0.3b-P0.3d.
+The same-process reconnect slice adds a bounded reconnect window and a Supervisor lifecycle monitor that polls the existing listener without blocking Asio handlers. A reconnect handshake must match the current Runtime Instance ID, WorkerId, Generation, ProcessInstanceId, and Worker role. The listener remains reusable after each accepted client on POSIX and Windows.
+
+The Worker retries the local control connection within the reconnect window and reuses its process-instance identity. A new channel epoch fences callbacks from the previous channel, because the logical Worker identity tuple intentionally remains unchanged across reconnect. Pending requests on the failed channel complete with transport failure and are not replayed.
+
+P0.3b does not monitor process exit, terminate/reap a failed process, increment Generation, launch a replacement, or implement restart-budget admission. Those remain P0.3c-P0.3d.
