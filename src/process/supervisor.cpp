@@ -76,8 +76,8 @@ void transition_worker(WorkerInfo& worker, WorkerState next)
 } // namespace
 
 Supervisor::Supervisor()
-    : control_strand_(std::make_unique<detail::ControlStrand>()),
-      supervisor_process_instance_id_(ipc::make_envelope().source_instance_id())
+    : supervisor_process_instance_id_(ipc::make_envelope().source_instance_id()),
+      control_strand_(std::make_unique<detail::ControlStrand>())
 {
 }
 
@@ -120,7 +120,10 @@ core::Status Supervisor::start_on_control(std::string_view worker_executable,
     }
 
     runtime_id_ = platform::make_process_instance_id();
-    workers_.clear();
+    {
+        std::lock_guard lock(mutex_);
+        workers_.clear();
+    }
     const std::string executable(worker_executable);
     const auto fail_start = [this](core::Status failure) {
         (void)stop();
@@ -313,15 +316,16 @@ void Supervisor::heartbeat_tick()
 
         for (std::size_t index = 0; index < sessions_.size(); ++index) {
             auto& session = *sessions_[index];
-            if (index >= workers_.size() || !workers_[index].ready
-                || session.heartbeat_pending || !session.channel
-                || !session.channel->is_open())
+            if (index >= workers_.size())
                 continue;
             if (!session.process.running()) {
                 transition_worker(session.info, WorkerState::Exited);
                 transition_worker(workers_[index], WorkerState::Exited);
                 continue;
             }
+            if (!workers_[index].ready || session.heartbeat_pending
+                || !session.channel || !session.channel->is_open())
+                continue;
 
             auto request = ipc::make_envelope();
             request.set_runtime_instance_id(runtime_id_);
@@ -447,10 +451,6 @@ core::Status Supervisor::ping(std::size_t index)
                  response = std::move(response)]() mutable {
                     if (completed->exchange(true))
                         return;
-                    if (!request_status) {
-                        completion->set_value(std::move(request_status));
-                        return;
-                    }
                     {
                         std::lock_guard lock(mutex_);
                         if (index >= sessions_.size() || index >= workers_.size()
@@ -462,6 +462,10 @@ core::Status Supervisor::ping(std::size_t index)
                                 "worker generation changed before request completion"));
                             return;
                         }
+                    }
+                    if (!request_status) {
+                        completion->set_value(std::move(request_status));
+                        return;
                     }
                     completion->set_value(validate_response(
                         response, runtime_id, supervisor_process_id, identity));
