@@ -38,6 +38,7 @@ struct WorkerInfo
     std::uint64_t generation{};
     std::uint64_t heartbeat_count{};
     std::uint64_t last_heartbeat_ns{};
+    int last_exit_code{};
     WorkerState state{WorkerState::Starting};
     bool ready{};
 };
