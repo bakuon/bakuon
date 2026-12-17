@@ -112,9 +112,14 @@
 
 ## P0.4 — Dynamic Worker Membership
 
-**当前状态：** In Progress。P0.4 设计边界记录于 [ADR 0010](../adr/0010-dynamic-worker-membership.md)。按 P0.4a（ID-based membership 与动态添加）、P0.4b（Drain/移除）、P0.4c（并发与故障验收）分片实施。
+**当前状态：** In Progress。P0.4 设计边界记录于 [ADR 0010](../adr/0010-dynamic-worker-membership.md)。P0.4a（ID-based membership 与动态添加）和 P0.4b（Drain/移除）已实现；P0.4c 并发/故障验收及四平台 CI 正在验证。
 
 **目标：** 在 Worker 身份、生命周期和恢复策略稳定后，支持运行期间动态增删 Worker。
+
+实现进度：
+- [x] P0.4a：WorkerSpec、WorkerId 查询/Ping、动态启动、Handshake 校验、失败回滚。
+- [x] P0.4b：Draining、在途 Ping/Heartbeat 计数、拒绝新请求、优雅 Shutdown、超时强制终止、Monitor 回收及 Registry 删除。
+- [ ] P0.4c：并发 Add/Remove、故障注入与四平台 CI 验收（验证中）。
 
 工作项：
 - 提供 Supervisor 层的 Worker add/remove 操作，例如 add_worker(spec)、remove_worker(id, graceful_timeout)。
