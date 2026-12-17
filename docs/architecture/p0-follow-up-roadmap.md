@@ -10,8 +10,8 @@
 | P0.1 | Async IPC Reliability & Stress Testing | Accepted | 补齐异步 IPC 并发、故障注入和生命周期压力验证 |
 | P0.2 | Supervisor Control Strand & Worker Identity | Accepted | 建立串行化生命周期控制和稳定 Worker 身份/代际隔离 |
 | P0.3 | Automatic Reconnect & Restart Policy | Accepted | 实现连接恢复、进程重启、退避和重启预算 |
-| P0.4 | Dynamic Worker Membership | In Progress | 支持 Worker 动态加入、Drain、移除和优雅/强制停止 |
-| P0.5 | Cross-platform Lifecycle Validation | Planned | 完成 Windows/Linux/macOS 生命周期验证与平台问题闭环 |
+| P0.4 | Dynamic Worker Membership | Merged; macOS follow-up open | 支持 Worker 动态加入、Drain、移除和优雅/强制停止 |
+| P0.5 | Cross-platform Lifecycle Validation | In Progress | 完成 Windows/Linux/macOS 生命周期验证与平台问题闭环 |
 | P0.6 | CPU Shared Memory & Resource Registry | Planned | 建设 CPU 数据面、Lease/Owner/Generation 和崩溃回收 |
 
 ## P0.1 — Async IPC Reliability & Stress Testing
@@ -112,14 +112,14 @@
 
 ## P0.4 — Dynamic Worker Membership
 
-**当前状态：** In Progress。P0.4 设计边界记录于 [ADR 0010](../adr/0010-dynamic-worker-membership.md)。P0.4a（ID-based membership 与动态添加）和 P0.4b（Drain/移除）已实现；P0.4c 并发/故障验收及四平台 CI 正在验证。
+**当前状态：** 已由项目负责人合并至 editor。P0.4a/P0.4b 已实现；P0.4c 的 macOS 重复集成测试仍有一项失败，作为 P0.5 的首个跨平台回归修复项继续处理。设计边界记录于 [ADR 0010](../adr/0010-dynamic-worker-membership.md)。
 
 **目标：** 在 Worker 身份、生命周期和恢复策略稳定后，支持运行期间动态增删 Worker。
 
 实现进度：
 - [x] P0.4a：WorkerSpec、WorkerId 查询/Ping、动态启动、Handshake 校验、失败回滚。
 - [x] P0.4b：Draining、在途 Ping/Heartbeat 计数、拒绝新请求、优雅 Shutdown、超时强制终止、Monitor 回收及 Registry 删除。
-- [ ] P0.4c：并发 Add/Remove、故障注入与四平台 CI 验收（验证中）。
+- [x] P0.4c：并发 Add/Remove 与故障注入实现已合入 editor；macOS 重复测试失败尚未闭环，不能视为四平台验收完成。
 
 工作项：
 - 提供 Supervisor 层的 Worker add/remove 操作，例如 add_worker(spec)、remove_worker(id, graceful_timeout)。
@@ -137,20 +137,16 @@
 
 ## P0.5 — Cross-platform Lifecycle Validation
 
-**目标：** 对已实现的 IPC 与 Supervisor 生命周期进行真实平台验证，关闭平台差异风险。
+**当前状态：** In Progress。任务范围和验证矩阵记录于 [ADR 0011](../adr/0011-cross-platform-lifecycle-validation.md)。首个回归项来自 P0.4 macOS CI：构建成功，重复执行 bakuon.control.integration 时前两轮通过、第三轮在动态 Worker 失败握手后复用 ID 的场景失败，日志为 Unix socket connect failed。
 
-工作项：
-- Windows Named Pipe：连接、取消、关闭、重连、并发请求及对象生命周期压力测试。
-- Linux/macOS Unix Domain Socket：同等生命周期和并发压力测试。
-- 建立/维护 Linux GCC、Linux Clang、Windows MSVC、macOS Apple Clang 的构建与测试结果矩阵。
-- 在可用环境运行 ASan/UBSan/TSan 等适用检查，并记录工具或平台限制。
-- 持续维护四平台构建与测试矩阵；任何后续平台回归都必须有对应修复和复测证据。
+**首批实施：**
+- 为每次动态 Worker 注册分配独立 Unix socket endpoint，避免失败注册的旧 listener 延迟析构时 unlink 后续注册复用的路径。
+- 将失败握手后相同 Worker ID 的注册回滚测试连续执行多次，并继续使用三轮重复 CTest 验证。
+- POSIX Process::terminate(int) 明确标记当前平台不使用的 exit code 参数，消除 Apple Clang 已报告的 unused-parameter warning。
+- 逐项审查 Named Pipe/Unix Domain Socket 的 connect/accept、取消、close、reconnect 和 listener 生命周期；补充平台定向测试。
+- 维护 Linux GCC、Linux Clang、Windows MSVC、macOS Apple Clang 独立结果；Sanitizer 结果单独记录。
 
-验收标准：
-- 每个平台的状态来自实际构建/测试结果，而非仅由 CI workflow 已触发或排队推断。
-- Windows Named Pipe 与 POSIX Socket 的取消、关闭和生命周期行为有针对性测试。
-- 平台失败项有明确责任任务和复测结果。
-- 未验证的平台必须保持 Pending/Blocked/Failed 等真实状态，不得标注 Done。
+**当前验收状态：** 修复尚待 CI 复测。P0.4 的 macOS 失败不得因 PR 已合并而标记通过。
 
 ## P0.6 — CPU Shared Memory & Resource Registry
 
@@ -180,8 +176,8 @@
 - [x] P0.1 Async IPC Reliability & Stress Testing：项目负责人确认 P0.2 合并前的完整 CI 矩阵（Linux GCC/Clang、Windows MSVC、macOS Apple Clang）均通过；macOS 线程兼容性问题已随 P0.2 修复。
 - [x] P0.2 Supervisor Control Strand & Worker Identity（项目负责人确认全平台 CI 通过并合入 editor）
 - [x] P0.3 Automatic Reconnect & Restart Policy（项目负责人确认 P0.3d 四平台 CI 全部通过并合入 editor）
-- [ ] P0.4 Dynamic Worker Membership（实施中）
-- [ ] P0.5 Cross-platform Lifecycle Validation
+- [x] P0.4 Dynamic Worker Membership（代码已合入 editor；macOS 重复测试失败由 P0.5 跟踪）
+- [ ] P0.5 Cross-platform Lifecycle Validation（实施中，macOS 回归修复待 CI）
 - [ ] P0.6 CPU Shared Memory & Resource Registry
 - [ ] P1 图形与数据面：在 P0 后续路线完成并经评审前不启动。
 
