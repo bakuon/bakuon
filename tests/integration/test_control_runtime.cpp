@@ -41,6 +41,44 @@ bool test_accept_timeout()
     return status.code == bakuon::core::ErrorCode::Timeout;
 }
 
+bool test_listener_reaccept()
+{
+    bakuon::ipc::LocalChannel server;
+    const auto endpoint = bakuon::platform::make_local_endpoint();
+    if (!server.listen(endpoint))
+        return false;
+
+    for (std::size_t index = 0; index < 2U; ++index) {
+        bakuon::ipc::LocalChannel client;
+        bakuon::ipc::LocalChannel accepted;
+        if (!client.connect(endpoint, std::chrono::seconds{1})
+            || !server.accept(accepted, std::chrono::seconds{1}))
+            return false;
+
+        auto request = bakuon::ipc::make_envelope();
+        request.mutable_command()->set_name("listener-reuse");
+        if (!client.send(request))
+            return false;
+        bakuon::protocol::v1::Envelope received;
+        if (!accepted.receive(received, bakuon::ipc::kMaxMessageBytes,
+                              std::chrono::seconds{1})
+            || !received.has_command()
+            || received.command().name() != "listener-reuse")
+            return false;
+
+        auto response = bakuon::ipc::make_envelope();
+        response.mutable_response()->set_message("accepted");
+        if (!accepted.send(response))
+            return false;
+        bakuon::protocol::v1::Envelope reply;
+        if (!client.receive(reply, bakuon::ipc::kMaxMessageBytes,
+                            std::chrono::seconds{1})
+            || !reply.has_response() || reply.response().message() != "accepted")
+            return false;
+    }
+    return true;
+}
+
 bool test_receive_timeout()
 {
     bakuon::ipc::LocalChannel server;
@@ -69,6 +107,26 @@ bool terminate_worker(unsigned long pid)
 #endif
 }
 
+bool wait_until_worker_ready(bakuon::supervisor::Supervisor& runtime,
+                             const bakuon::supervisor::WorkerInfo& identity)
+{
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds{8};
+    while (std::chrono::steady_clock::now() < deadline) {
+        const auto workers = runtime.workers();
+        if (!workers.empty()) {
+            const auto& worker = workers.front();
+            if (worker.state == bakuon::supervisor::WorkerState::Ready
+                && worker.id == identity.id
+                && worker.generation == identity.generation
+                && worker.process_instance_id == identity.process_instance_id
+                && worker.pid == identity.pid)
+                return true;
+        }
+        std::this_thread::sleep_for(std::chrono::milliseconds{20});
+    }
+    return false;
+}
+
 bool wait_until_worker_unready(bakuon::supervisor::Supervisor& runtime,
                                std::size_t index)
 {
@@ -86,10 +144,12 @@ bool wait_until_worker_unready(bakuon::supervisor::Supervisor& runtime,
 
 int main(int argc, char** argv)
 {
-    if (argc != 5)
-        return fail("expected normal, heartbeat-fault, stale-response and bad-handshake worker paths");
+    if (argc != 6)
+        return fail("expected normal, heartbeat-fault, stale-response, disconnect and bad-handshake worker paths");
     if (!test_accept_timeout())
         return fail("accept timeout was not reported");
+    if (!test_listener_reaccept())
+        return fail("listener did not accept a second client on the same endpoint");
     if (!test_receive_timeout())
         return fail("receive timeout was not reported");
 
@@ -212,7 +272,7 @@ int main(int argc, char** argv)
         return fail("stale-generation test runtime did not shut down cleanly");
 
     bakuon::supervisor::Supervisor bad_handshake_runtime;
-    status = bad_handshake_runtime.start(argv[4], 1U);
+    status = bad_handshake_runtime.start(argv[5], 1U);
     if (status)
         return fail("Supervisor accepted a Worker handshake with a stale generation");
     const auto rejected_workers = bad_handshake_runtime.workers();
@@ -222,6 +282,40 @@ int main(int argc, char** argv)
         return fail("rejected handshake did not clean up the provisional Worker");
     }
 
-    std::cout << "Control IPC identity, generation fencing, heartbeat and shutdown checks passed\n";
+
+    bakuon::supervisor::Supervisor reconnect_runtime;
+    status = reconnect_runtime.start(argv[4], 1U);
+    if (!status)
+        return fail("supervisor failed to launch same-process reconnect fault worker");
+    const auto before_reconnect = reconnect_runtime.workers();
+    if (before_reconnect.size() != 1U)
+        return fail("reconnect fault worker was not registered");
+    status = reconnect_runtime.ping(0U);
+    if (status)
+        return fail("fault-injection worker unexpectedly completed its first Ping");
+    if (!wait_until_worker_ready(reconnect_runtime, before_reconnect.front())) {
+        (void)reconnect_runtime.stop();
+        return fail("Worker did not reconnect and return to Ready within the reconnect window");
+    }
+    const auto after_reconnect = reconnect_runtime.workers();
+    if (after_reconnect.size() != 1U
+        || after_reconnect.front().id != before_reconnect.front().id
+        || after_reconnect.front().generation != before_reconnect.front().generation
+        || after_reconnect.front().process_instance_id
+            != before_reconnect.front().process_instance_id
+        || after_reconnect.front().pid != before_reconnect.front().pid) {
+        (void)reconnect_runtime.stop();
+        return fail("same-process reconnect changed Worker identity or process generation");
+    }
+    status = reconnect_runtime.ping(0U);
+    if (!status) {
+        (void)reconnect_runtime.stop();
+        return fail("Ping failed after successful same-process reconnect");
+    }
+    status = reconnect_runtime.stop();
+    if (!status)
+        return fail("reconnected Worker did not shut down cleanly");
+
+    std::cout << "Control IPC identity, generation fencing, heartbeat, reconnect and shutdown checks passed\n";
     return EXIT_SUCCESS;
 }
