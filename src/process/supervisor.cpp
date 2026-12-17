@@ -622,8 +622,10 @@ void Supervisor::reconnect_monitor(
                         channel->close();
                     (void)session->process.terminate();
                 } else if (!alive) {
-                    int exit_code{};
-                    (void)session->process.wait(0, exit_code);
+                    int exit_code{-1};
+                    const auto wait_status = session->process.wait(0, exit_code);
+                    if (!wait_status)
+                        continue;
                     std::shared_ptr<ipc::AsyncFramedChannel> channel;
                     {
                         std::lock_guard lock(state->mutex);
