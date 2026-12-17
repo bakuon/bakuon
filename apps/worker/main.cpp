@@ -56,6 +56,8 @@ constexpr auto kReconnectRetryDelay = 50ms;
         return status;
 
 #if defined(BAKUON_TEST_WRONG_HANDSHAKE_GENERATION)
+    (void)supervisor_instance_id;
+    (void)handshake_timeout;
     return bakuon::core::Status::ok();
 #else
     bakuon::protocol::v1::Envelope acknowledgement;
