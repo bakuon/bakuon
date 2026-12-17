@@ -66,6 +66,9 @@ int main(int argc, char** argv)
                              std::chrono::seconds{5});
     if (!status || !acknowledgement.has_handshake()
         || acknowledgement.protocol_major() != bakuon::ipc::kProtocolMajor
+        || acknowledgement.protocol_minor() < bakuon::ipc::kProtocolMinor
+        || acknowledgement.handshake().min_protocol_minor() > bakuon::ipc::kProtocolMinor
+        || acknowledgement.handshake().max_protocol_minor() < bakuon::ipc::kProtocolMinor
         || acknowledgement.runtime_instance_id() != runtime_id
         || acknowledgement.target_instance_id() != hello.source_instance_id()
         || acknowledgement.worker_id() != worker_id
@@ -79,7 +82,9 @@ int main(int argc, char** argv)
         status = channel.receive(request);
         if (!status)
             return 6;
-        if (request.runtime_instance_id() != runtime_id
+        if (request.protocol_major() != bakuon::ipc::kProtocolMajor
+            || request.protocol_minor() < bakuon::ipc::kProtocolMinor
+            || request.runtime_instance_id() != runtime_id
             || request.target_instance_id() != hello.source_instance_id()
             || request.worker_id() != worker_id
             || request.worker_generation() != generation) {

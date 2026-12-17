@@ -98,6 +98,8 @@ void post_control(const std::shared_ptr<ipc::AsyncSerialExecutor>& executor,
     std::string_view supervisor_process_id, const WorkerInfo& worker)
 {
     if (!response.has_response()
+        || response.protocol_major() != ipc::kProtocolMajor
+        || response.protocol_minor() < ipc::kProtocolMinor
         || response.runtime_instance_id() != runtime_id
         || response.source_instance_id() != worker.process_instance_id
         || response.target_instance_id() != supervisor_process_id
@@ -262,6 +264,8 @@ void Supervisor::heartbeat_tick(
                             return;
                         (*session_it)->heartbeat_pending = false;
                         const bool valid = result && response.has_heartbeat()
+                            && response.protocol_major() == ipc::kProtocolMajor
+                            && response.protocol_minor() >= ipc::kProtocolMinor
                             && response.runtime_instance_id() == runtime_id
                             && response.target_instance_id() == supervisor_id
                             && response.source_instance_id() == identity.process_instance_id
@@ -383,6 +387,9 @@ core::Status Supervisor::start(std::string_view worker_executable,
             return fail_start(status);
 
         if (!hello.has_handshake() || hello.protocol_major() != ipc::kProtocolMajor
+            || hello.protocol_minor() < ipc::kProtocolMinor
+            || hello.handshake().min_protocol_minor() > ipc::kProtocolMinor
+            || hello.handshake().max_protocol_minor() < ipc::kProtocolMinor
             || hello.runtime_instance_id() != runtime_id
             || hello.source_instance_id().empty() || hello.handshake().role().empty()
             || hello.handshake().min_protocol_major() > ipc::kProtocolMajor

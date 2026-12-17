@@ -13,7 +13,7 @@
 namespace bakuon::ipc {
 
 inline constexpr std::uint32_t kProtocolMajor = 1;
-inline constexpr std::uint32_t kProtocolMinor = 0;
+inline constexpr std::uint32_t kProtocolMinor = 1;
 inline constexpr std::uint32_t kMaxMessageBytes = 4U * 1024U * 1024U;
 inline constexpr auto kDefaultConnectTimeout = std::chrono::seconds{5};
 inline constexpr auto kDefaultAcceptTimeout = std::chrono::seconds{5};
