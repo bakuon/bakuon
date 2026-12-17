@@ -9,6 +9,8 @@
 #include <atomic>
 #include <chrono>
 #include <future>
+#include <iterator>
+#include <limits>
 #include <optional>
 #include <system_error>
 #include <thread>
@@ -445,8 +447,11 @@ void Supervisor::reconnect_monitor(
                 const auto weak_executor =
                     std::weak_ptr<ipc::AsyncSerialExecutor>{executor};
                 const auto weak_session = std::weak_ptr<WorkerSession>{session};
+                auto channel_identity = identity;
+                channel_identity.process_instance_id = process_instance_id;
+                channel_identity.role = role;
                 auto start_status = channel->start(
-                    [weak_state, weak_executor, weak_session, identity, channel_epoch](
+                    [weak_state, weak_executor, weak_session, channel_identity, channel_epoch](
                         core::Status read_status, protocol::v1::Envelope) {
                         if (read_status)
                             return;
@@ -456,14 +461,14 @@ void Supervisor::reconnect_monitor(
                         if (!callback_state || !callback_executor || !callback_session)
                             return;
                         post_control(callback_executor,
-                            [callback_state, callback_session, identity, channel_epoch] {
+                            [callback_state, callback_session, channel_identity, channel_epoch] {
                                 std::lock_guard lock(callback_state->mutex);
                                 if (!callback_state->running
                                     || callback_session->channel_epoch != channel_epoch)
                                     return;
                                 auto* worker = find_worker(callback_state->workers,
-                                    identity.id, identity.generation,
-                                    callback_session->info.process_instance_id);
+                                    channel_identity.id, channel_identity.generation,
+                                    channel_identity.process_instance_id);
                                 if (worker)
                                     (void)transition(*worker, WorkerState::Unhealthy);
                                 if (!callback_session->reconnect_requested) {
@@ -535,6 +540,8 @@ void Supervisor::reconnect_monitor(
             session->reconnect_requested = false;
             session->restart_scheduled = false;
             session->info.state = WorkerState::Exited;
+            session->info.last_exit_code = exit_code;
+            worker_it->last_exit_code = exit_code;
             (void)transition(*worker_it, WorkerState::Exited);
             if (!session->restart_policy) {
                 (void)transition(*worker_it, WorkerState::Failed);
@@ -554,7 +561,6 @@ void Supervisor::reconnect_monitor(
                 RestartPolicy::Clock::now() + decision.delay;
             return core::Status::ok();
         });
-        (void)exit_code;
         return status;
     };
 
@@ -570,7 +576,6 @@ void Supervisor::reconnect_monitor(
         for (const auto& session : sessions) {
             bool reconnect_expired{};
             bool launch_expired{};
-            bool restart_due{};
             bool process_valid{};
             {
                 std::lock_guard lock(state->mutex);
@@ -582,8 +587,6 @@ void Supervisor::reconnect_monitor(
                 launch_expired = session->process.valid()
                     && session->info.process_instance_id.empty()
                     && now >= session->launch_deadline;
-                restart_due = session->restart_scheduled
-                    && now >= session->next_restart_time;
                 process_valid = session->process.valid();
             }
 
@@ -760,7 +763,8 @@ core::Status Supervisor::start(std::string_view worker_executable,
                                std::size_t worker_count)
 {
     std::unique_lock lifecycle_lock(lifecycle_mutex_);
-    if (worker_executable.empty() || worker_count == 0 || worker_count > kMaximumWorkers) {
+    if (worker_executable.empty() || worker_count == 0 || worker_count > kMaximumWorkers
+        || !RestartPolicy::create(restart_policy_config_)) {
         return core::Status::error(core::ErrorCode::InvalidArgument,
                                    "worker executable or worker count is invalid");
     }
@@ -826,6 +830,9 @@ core::Status Supervisor::start(std::string_view worker_executable,
         status = platform::Process::launch(spec, session->process);
         if (!status)
             return fail_start(status);
+        session->process_spec = spec;
+        session->restart_policy_config = restart_policy_config_;
+        session->restart_policy = RestartPolicy::create(restart_policy_config_);
 
         session->info.id = worker_id;
         session->info.endpoint = endpoint;
