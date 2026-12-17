@@ -173,12 +173,7 @@ int main(int argc, char** argv)
 #if defined(BAKUON_TEST_DROP_HEARTBEATS)
             continue;
 #else
-    #if defined(BAKUON_TEST_EXIT_ON_PING)
-        if (is_ping)
-            return 42;
-#endif
-
-        auto response = bakuon::ipc::make_envelope();
+            auto response = bakuon::ipc::make_envelope();
             response.set_runtime_instance_id(runtime_id);
             response.set_target_instance_id(request.source_instance_id());
             response.set_worker_id(worker_id);
@@ -207,6 +202,10 @@ int main(int argc, char** argv)
         const auto kind = request.command().kind();
         const bool is_ping = kind == bakuon::protocol::v1::Command::PING
             || request.command().name() == "ping";
+#if defined(BAKUON_TEST_EXIT_ON_PING)
+        if (is_ping)
+            return 42;
+#endif
 #if defined(BAKUON_TEST_DISCONNECT_ON_FIRST_PING)
         if (is_ping && !disconnected_once) {
             disconnected_once = true;
