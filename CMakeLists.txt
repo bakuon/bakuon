@@ -127,6 +127,7 @@ if(BAKUON_BUILD_TESTS)
     add_test(NAME bakuon.unit COMMAND bakuon-tests)
 
     add_executable(bakuon-worker-identity-tests tests/unit/test_worker_identity.cpp)
+    target_include_directories(bakuon-worker-identity-tests PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/include)
     target_link_libraries(bakuon-worker-identity-tests PRIVATE bakuon::warnings)
     add_test(NAME bakuon.worker_identity COMMAND bakuon-worker-identity-tests)
 
