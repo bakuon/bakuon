@@ -56,17 +56,26 @@
 
 ## P0.3 — Automatic Reconnect & Restart Policy
 
-**当前状态：** In Progress。P0.3a 策略原语已实现并纳入 CTest；Supervisor 级 reconnect/restart 尚未实现。
+**当前状态：** In Progress。P0.3a 已由项目负责人确认全平台 CI 通过并合入 editor；P0.3b 同进程 IPC 重连已实现，等待本分支 CI；P0.3c 进程替换与 P0.3d 故障注入验收尚未完成。
 
 **目标：** 在稳定身份和生命周期控制模型上实现有界、可诊断的恢复策略。
 
-### P0.3a — Restart Policy Primitive（已提交，待 CI 验证）
+### P0.3a — Restart Policy Primitive（已验收）
 
 - 新增 `RestartPolicy` 值类型，提供 capped exponential backoff、bounded jitter 和 rolling restart budget。
 - 配置通过工厂方法验证，无效参数返回 `std::nullopt`。
 - 单元测试覆盖退避增长与封顶、backoff reset、滚动窗口预算耗尽/过期和 jitter 边界。
 - 设计边界记录于 [ADR 0009](../adr/0009-worker-reconnect-and-restart-policy.md)。
 - 本切片不代表 Supervisor 已具备自动恢复能力。
+
+### P0.3b — Same-process IPC Reconnect（已实现，待 CI）
+
+- Worker 在控制通道断开后，在有界窗口内重试连接并重新执行握手。
+- Supervisor 复用已注册 Worker 的监听端点，验证 Runtime Instance ID、WorkerId、Generation、ProcessInstanceId 和 Worker role。
+- 重连成功后保持 PID、ProcessInstanceId、WorkerId 和 Generation 不变。
+- POSIX Listener 可重复 accept；Windows Named Pipe Listener 在每次 accept 后重新创建下一实例。
+- 使用 channel epoch 丢弃旧连接的迟到回调；旧连接上的 pending request 以失败结束，不自动重放。
+- 集成测试覆盖同一 Listener 连续接受连接，以及 Worker 首次 Ping 期间断开后恢复 Ready 并保持身份不变。
 
 ### 后续工作项
 
@@ -147,7 +156,7 @@
 - [x] P0 Async IPC 基础能力：用户已确认该基础里程碑通过。
 - [x] P0.1 Async IPC Reliability & Stress Testing：项目负责人确认 P0.2 合并前的完整 CI 矩阵（Linux GCC/Clang、Windows MSVC、macOS Apple Clang）均通过；macOS 线程兼容性问题已随 P0.2 修复。
 - [x] P0.2 Supervisor Control Strand & Worker Identity（项目负责人确认全平台 CI 通过并合入 editor）
-- [ ] P0.3 Automatic Reconnect & Restart Policy（P0.3a 已实现，待 CI；P0.3b～P0.3d 未完成）
+- [ ] P0.3 Automatic Reconnect & Restart Policy（P0.3a 已验收；P0.3b 已实现待 CI；P0.3c～P0.3d 未完成）
 - [ ] P0.4 Dynamic Worker Membership
 - [ ] P0.5 Cross-platform Lifecycle Validation
 - [ ] P0.6 CPU Shared Memory & Resource Registry
