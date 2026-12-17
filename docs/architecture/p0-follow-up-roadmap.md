@@ -137,9 +137,9 @@
 
 ## P0.5 — Cross-platform Lifecycle Validation
 
-**当前状态：** In Progress。任务范围和验证矩阵记录于 [ADR 0011](../adr/0011-cross-platform-lifecycle-validation.md)。首个回归项来自 P0.4 macOS CI：构建成功，重复执行 bakuon.control.integration 时前两轮通过、第三轮在动态 Worker 失败握手后复用 ID 的场景失败，日志为 Unix socket connect failed。
+**当前状态：** Accepted。任务范围和验证矩阵记录于 [ADR 0011](../adr/0011-cross-platform-lifecycle-validation.md)。P0.4 macOS 动态 Worker 失败握手后复用 ID 的 Unix socket 回归已修复，并由 PR #20 的四平台 CI 验收通过。
 
-**首批实施：**
+**实施与验收记录：**
 - 为每次动态 Worker 注册分配独立 Unix socket endpoint，避免失败注册的旧 listener 延迟析构时 unlink 后续注册复用的路径。
 - 将失败握手后相同 Worker ID 的注册回滚测试连续执行多次，并继续使用三轮重复 CTest 验证。
 - POSIX Process::terminate(int) 明确标记当前平台不使用的 exit code 参数，消除 Apple Clang 已报告的 unused-parameter warning。
