@@ -30,6 +30,7 @@ constexpr auto kReconnectWindow = std::chrono::seconds{10};
 constexpr auto kReconnectAcceptPoll = std::chrono::milliseconds{5};
 constexpr auto kRestartHandshakeTimeout = std::chrono::milliseconds{250};
 constexpr auto kRestartPollInterval = std::chrono::milliseconds{10};
+constexpr auto kRestartStablePeriod = std::chrono::seconds{60};
 constexpr int kGracefulShutdownMs = 3000;
 constexpr int kForcedShutdownMs = 2000;
 constexpr std::size_t kMaximumWorkers = 32;
@@ -152,6 +153,7 @@ struct Supervisor::WorkerSession final {
     std::optional<RestartPolicy> restart_policy;
     std::chrono::steady_clock::time_point next_restart_time{};
     std::chrono::steady_clock::time_point launch_deadline{};
+    std::chrono::steady_clock::time_point process_started_at{};
     std::uint64_t channel_epoch{};
     std::chrono::steady_clock::time_point reconnect_deadline{};
     bool heartbeat_pending{};
@@ -159,6 +161,7 @@ struct Supervisor::WorkerSession final {
     bool restart_scheduled{};
     bool process_failure_handled{};
     bool termination_requested{};
+    bool restart_backoff_reset{};
 };
 
 struct Supervisor::SharedState final {
@@ -444,6 +447,8 @@ void Supervisor::reconnect_monitor(
                         (void)transition(*worker_it, WorkerState::Handshaking);
                         session->info.process_instance_id = process_instance_id;
                         session->info.role = role;
+                        session->process_started_at = std::chrono::steady_clock::now();
+                        session->restart_backoff_reset = false;
                     }
                     channel_epoch = ++session->channel_epoch;
                     session->channel = channel;
@@ -522,8 +527,6 @@ void Supervisor::reconnect_monitor(
                     }
                     (void)transition(*worker_it, WorkerState::Ready);
                     session->info.state = WorkerState::Ready;
-                    if (session->restart_policy)
-                        session->restart_policy->reset_backoff();
                 }
                 return core::Status::ok();
             });
@@ -612,6 +615,24 @@ void Supervisor::reconnect_monitor(
 
             if (process_valid) {
                 const bool alive = session->process.running();
+                bool reset_backoff{};
+                if (alive) {
+                    std::lock_guard lock(state->mutex);
+                    const auto now = std::chrono::steady_clock::now();
+                    reset_backoff = !session->restart_backoff_reset
+                        && session->process_started_at
+                            != std::chrono::steady_clock::time_point{}
+                        && now - session->process_started_at >= kRestartStablePeriod;
+                    if (reset_backoff)
+                        session->restart_backoff_reset = true;
+                }
+                if (reset_backoff) {
+                    (void)invoke_control(executor, [state, session] {
+                        std::lock_guard lock(state->mutex);
+                        if (state->running && session->restart_policy)
+                            session->restart_policy->reset_backoff();
+                    });
+                }
                 if (alive && terminate_requested) {
                     std::shared_ptr<ipc::AsyncFramedChannel> channel;
                     {
@@ -736,6 +757,8 @@ void Supervisor::reconnect_monitor(
                         session->info.state = WorkerState::Starting;
                         session->launch_deadline =
                             std::chrono::steady_clock::now() + kReconnectWindow;
+                        session->process_started_at = {};
+                        session->restart_backoff_reset = false;
                         session->restart_scheduled = false;
                         session->reconnect_requested = false;
                         session->process_failure_handled = false;
@@ -983,6 +1006,8 @@ core::Status Supervisor::start(std::string_view worker_executable,
             if (found != state->workers.end())
                 (void)transition(*found, WorkerState::Ready);
             (void)transition(session->info, WorkerState::Ready);
+            session->process_started_at = std::chrono::steady_clock::now();
+            session->restart_backoff_reset = false;
         });
     }
 
