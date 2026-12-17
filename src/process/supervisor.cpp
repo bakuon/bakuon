@@ -337,181 +337,422 @@ void Supervisor::reconnect_monitor(
     ipc::AsyncIoRuntime& io_runtime,
     const std::shared_ptr<ipc::AsyncTimerService>& timers)
 {
+    const auto activate_connection = [&state, &executor, &io_runtime, &timers](
+        const std::shared_ptr<WorkerSession>& session,
+        ipc::LocalChannel client,
+        bool replacement_process) -> core::Status {
+        protocol::v1::Envelope hello;
+        auto status = client.receive(hello, ipc::kMaxMessageBytes,
+                                     kRestartHandshakeTimeout);
+        if (!status)
+            return status;
+
+        WorkerInfo identity;
+        std::string runtime_id;
+        {
+            std::lock_guard lock(state->mutex);
+            if (!state->running)
+                return core::Status::error(core::ErrorCode::Cancelled,
+                                           "Supervisor is stopping");
+            identity = session->info;
+            runtime_id = state->runtime_id;
+        }
+
+        const bool valid_handshake =
+            hello.has_handshake()
+            && hello.protocol_major() == ipc::kProtocolMajor
+            && hello.protocol_minor() >= ipc::kProtocolMinor
+            && hello.handshake().min_protocol_major() <= ipc::kProtocolMajor
+            && hello.handshake().max_protocol_major() >= ipc::kProtocolMajor
+            && hello.handshake().min_protocol_minor() <= ipc::kProtocolMinor
+            && hello.handshake().max_protocol_minor() >= ipc::kProtocolMinor
+            && hello.runtime_instance_id() == runtime_id
+            && !hello.source_instance_id().empty()
+            && hello.handshake().role() == identity.role
+            && hello.worker_id() == identity.id
+            && hello.worker_generation() == identity.generation
+            && (replacement_process || hello.source_instance_id()
+                                             == identity.process_instance_id);
+        if (!valid_handshake)
+            return core::Status::error(core::ErrorCode::Protocol,
+                                       "Worker reconnect handshake identity is invalid");
+
+        auto acknowledgement = ipc::make_envelope();
+        acknowledgement.set_runtime_instance_id(runtime_id);
+        acknowledgement.set_target_instance_id(hello.source_instance_id());
+        acknowledgement.set_worker_id(identity.id);
+        acknowledgement.set_worker_generation(identity.generation);
+        auto* handshake = acknowledgement.mutable_handshake();
+        handshake->set_min_protocol_major(ipc::kProtocolMajor);
+        handshake->set_max_protocol_major(ipc::kProtocolMajor);
+        handshake->set_min_protocol_minor(ipc::kProtocolMinor);
+        handshake->set_max_protocol_minor(ipc::kProtocolMinor);
+        handshake->set_runtime_version("0.2.0");
+        handshake->set_role("supervisor");
+        status = client.send(acknowledgement, kRequestTimeout);
+        if (!status)
+            return status;
+
+        std::shared_ptr<ipc::AsyncByteStream> stream;
+        status = std::move(client).release_async_stream(io_runtime, stream);
+        if (!status)
+            return status;
+
+        auto channel = std::make_shared<ipc::AsyncFramedChannel>(
+            std::move(stream), timers);
+        return invoke_control(executor,
+            [state, executor, session, channel, identity,
+             process_instance_id = hello.source_instance_id(),
+             role = hello.handshake().role(), replacement_process]() mutable {
+                std::uint64_t channel_epoch{};
+                {
+                    std::lock_guard lock(state->mutex);
+                    if (!state->running)
+                        return core::Status::error(core::ErrorCode::Cancelled,
+                                                   "Supervisor stopped during handshake");
+                    auto worker_it = std::find_if(
+                        state->workers.begin(), state->workers.end(),
+                        [&identity](const WorkerInfo& worker) {
+                            return worker.id == identity.id
+                                && worker.generation == identity.generation;
+                        });
+                    if (worker_it == state->workers.end())
+                        return core::Status::error(core::ErrorCode::Cancelled,
+                                                   "Worker generation changed during handshake");
+                    if (!replacement_process
+                        && worker_it->process_instance_id != process_instance_id)
+                        return core::Status::error(core::ErrorCode::Protocol,
+                                                   "Worker process identity changed on reconnect");
+
+                    if (replacement_process) {
+                        worker_it->process_instance_id = process_instance_id;
+                        worker_it->role = role;
+                        worker_it->pid = session->process.pid();
+                        (void)transition(*worker_it, WorkerState::Handshaking);
+                        session->info.process_instance_id = process_instance_id;
+                        session->info.role = role;
+                    }
+                    channel_epoch = ++session->channel_epoch;
+                    session->channel = channel;
+                    session->heartbeat_pending = false;
+                    session->reconnect_requested = false;
+                    session->restart_scheduled = false;
+                    session->termination_requested = false;
+                    session->process_failure_handled = false;
+                }
+
+                const auto weak_state = std::weak_ptr<SharedState>{state};
+                const auto weak_executor =
+                    std::weak_ptr<ipc::AsyncSerialExecutor>{executor};
+                const auto weak_session = std::weak_ptr<WorkerSession>{session};
+                auto start_status = channel->start(
+                    [weak_state, weak_executor, weak_session, identity, channel_epoch](
+                        core::Status read_status, protocol::v1::Envelope) {
+                        if (read_status)
+                            return;
+                        const auto callback_state = weak_state.lock();
+                        const auto callback_executor = weak_executor.lock();
+                        const auto callback_session = weak_session.lock();
+                        if (!callback_state || !callback_executor || !callback_session)
+                            return;
+                        post_control(callback_executor,
+                            [callback_state, callback_session, identity, channel_epoch] {
+                                std::lock_guard lock(callback_state->mutex);
+                                if (!callback_state->running
+                                    || callback_session->channel_epoch != channel_epoch)
+                                    return;
+                                auto* worker = find_worker(callback_state->workers,
+                                    identity.id, identity.generation,
+                                    callback_session->info.process_instance_id);
+                                if (worker)
+                                    (void)transition(*worker, WorkerState::Unhealthy);
+                                if (!callback_session->reconnect_requested) {
+                                    callback_session->reconnect_deadline =
+                                        std::chrono::steady_clock::now() + kReconnectWindow;
+                                }
+                                callback_session->reconnect_requested = true;
+                            });
+                    });
+                if (!start_status) {
+                    channel->close();
+                    std::lock_guard lock(state->mutex);
+                    if (session->channel_epoch == channel_epoch) {
+                        session->channel.reset();
+                        session->heartbeat_pending = false;
+                        session->reconnect_requested = true;
+                        session->reconnect_deadline =
+                            std::chrono::steady_clock::now() + kReconnectWindow;
+                    }
+                    return start_status;
+                }
+
+                {
+                    std::lock_guard lock(state->mutex);
+                    if (!state->running || session->channel_epoch != channel_epoch) {
+                        channel->close();
+                        return core::Status::error(
+                            core::ErrorCode::Cancelled,
+                            "Worker stopped during channel activation");
+                    }
+                    const auto worker_it = std::find_if(
+                        state->workers.begin(), state->workers.end(),
+                        [&identity](const WorkerInfo& worker) {
+                            return worker.id == identity.id
+                                && worker.generation == identity.generation;
+                        });
+                    if (worker_it == state->workers.end()) {
+                        channel->close();
+                        return core::Status::error(core::ErrorCode::Cancelled,
+                                                   "Worker was replaced during channel activation");
+                    }
+                    (void)transition(*worker_it, WorkerState::Ready);
+                    session->info.state = WorkerState::Ready;
+                    if (session->restart_policy)
+                        session->restart_policy->reset_backoff();
+                }
+                return core::Status::ok();
+            });
+    };
+
+    const auto schedule_restart = [&state, &executor](
+        const std::shared_ptr<WorkerSession>& session, int exit_code) {
+        const auto status = invoke_control(executor, [state, session, exit_code] {
+            std::lock_guard lock(state->mutex);
+            if (!state->running || session->process_failure_handled)
+                return core::Status::error(core::ErrorCode::Cancelled,
+                                           "Worker failure is no longer active");
+            auto worker_it = std::find_if(state->workers.begin(), state->workers.end(),
+                [&session](const WorkerInfo& worker) {
+                    return worker.id == session->info.id
+                        && worker.generation == session->info.generation
+                        && worker.process_instance_id == session->info.process_instance_id;
+                });
+            if (worker_it == state->workers.end())
+                return core::Status::error(core::ErrorCode::Cancelled,
+                                           "Exited Worker identity is no longer current");
+
+            session->process_failure_handled = true;
+            session->reconnect_requested = false;
+            session->restart_scheduled = false;
+            session->info.state = WorkerState::Exited;
+            (void)transition(*worker_it, WorkerState::Exited);
+            if (!session->restart_policy) {
+                (void)transition(*worker_it, WorkerState::Failed);
+                return core::Status::error(core::ErrorCode::Internal,
+                                           "Worker restart policy is unavailable");
+            }
+
+            const auto decision = session->restart_policy->record_failure(
+                RestartPolicy::Clock::now());
+            if (!decision.allowed) {
+                (void)transition(*worker_it, WorkerState::Failed);
+                return core::Status::ok();
+            }
+            (void)transition(*worker_it, WorkerState::Backoff);
+            session->restart_scheduled = true;
+            session->next_restart_time =
+                RestartPolicy::Clock::now() + decision.delay;
+            return core::Status::ok();
+        });
+        (void)exit_code;
+        return status;
+    };
+
     for (;;) {
-        std::vector<std::shared_ptr<WorkerSession>> pending_sessions;
+        std::vector<std::shared_ptr<WorkerSession>> sessions;
         {
             std::lock_guard lock(state->mutex);
             if (!state->running)
                 return;
-
-            const auto now = std::chrono::steady_clock::now();
-            for (const auto& session : state->sessions) {
-                if (!session->reconnect_requested)
-                    continue;
-                if (now >= session->reconnect_deadline) {
-                    session->reconnect_requested = false;
-                    continue;
-                }
-                if (!session->channel || !session->channel->is_open())
-                    pending_sessions.push_back(session);
-            }
+            sessions = state->sessions;
         }
 
-        for (const auto& session : pending_sessions) {
-            WorkerInfo identity;
-            std::string runtime_id;
+        for (const auto& session : sessions) {
+            bool reconnect_expired{};
+            bool launch_expired{};
+            bool restart_due{};
+            bool process_valid{};
             {
                 std::lock_guard lock(state->mutex);
                 if (!state->running)
                     return;
-                if (!session->reconnect_requested
-                    || std::chrono::steady_clock::now() >= session->reconnect_deadline
-                    || (session->channel && session->channel->is_open()))
-                    continue;
-                identity = session->info;
-                runtime_id = state->runtime_id;
+                const auto now = std::chrono::steady_clock::now();
+                reconnect_expired = session->reconnect_requested
+                    && now >= session->reconnect_deadline;
+                launch_expired = session->process.valid()
+                    && session->info.process_instance_id.empty()
+                    && now >= session->launch_deadline;
+                restart_due = session->restart_scheduled
+                    && now >= session->next_restart_time;
+                process_valid = session->process.valid();
             }
 
-            ipc::LocalChannel client;
-            auto status = session->server.accept(client, kReconnectAcceptPoll);
-            if (!status)
-                continue;
+            if (process_valid) {
+                const bool alive = session->process.running();
+                if (alive && (reconnect_expired || launch_expired)) {
+                    if (session->channel)
+                        session->channel->close();
+                    (void)session->process.terminate();
+                    std::lock_guard lock(state->mutex);
+                    session->reconnect_requested = false;
+                } else if (!alive) {
+                    int exit_code{};
+                    (void)session->process.wait(0, exit_code);
+                    if (session->channel)
+                        session->channel->close();
+                    session->channel.reset();
+                    session->process = platform::Process{};
+                    (void)schedule_restart(session, exit_code);
+                }
+            }
 
-            protocol::v1::Envelope hello;
-            status = client.receive(hello, ipc::kMaxMessageBytes,
-                                    kReconnectHandshakeTimeout);
-            if (!status)
-                continue;
-
-            const bool valid_handshake =
-                hello.has_handshake()
-                && hello.protocol_major() == ipc::kProtocolMajor
-                && hello.protocol_minor() >= ipc::kProtocolMinor
-                && hello.handshake().min_protocol_major() <= ipc::kProtocolMajor
-                && hello.handshake().max_protocol_major() >= ipc::kProtocolMajor
-                && hello.handshake().min_protocol_minor() <= ipc::kProtocolMinor
-                && hello.handshake().max_protocol_minor() >= ipc::kProtocolMinor
-                && hello.runtime_instance_id() == runtime_id
-                && hello.source_instance_id() == identity.process_instance_id
-                && hello.handshake().role() == identity.role
-                && hello.worker_id() == identity.id
-                && hello.worker_generation() == identity.generation;
-            if (!valid_handshake)
-                continue;
-
-            auto acknowledgement = ipc::make_envelope();
-            acknowledgement.set_runtime_instance_id(runtime_id);
-            acknowledgement.set_target_instance_id(identity.process_instance_id);
-            acknowledgement.set_worker_id(identity.id);
-            acknowledgement.set_worker_generation(identity.generation);
-            auto* handshake = acknowledgement.mutable_handshake();
-            handshake->set_min_protocol_major(ipc::kProtocolMajor);
-            handshake->set_max_protocol_major(ipc::kProtocolMajor);
-            handshake->set_min_protocol_minor(ipc::kProtocolMinor);
-            handshake->set_max_protocol_minor(ipc::kProtocolMinor);
-            handshake->set_runtime_version("0.2.0");
-            handshake->set_role("supervisor");
-            status = client.send(acknowledgement, kRequestTimeout);
-            if (!status)
-                continue;
-
-            std::shared_ptr<ipc::AsyncByteStream> stream;
-            status = std::move(client).release_async_stream(io_runtime, stream);
-            if (!status)
-                continue;
-
-            auto channel = std::make_shared<ipc::AsyncFramedChannel>(
-                std::move(stream), timers);
-            status = invoke_control(executor,
-                [state, executor, session, identity, channel]() mutable {
-                    std::uint64_t channel_epoch{};
-                    {
-                        std::lock_guard lock(state->mutex);
-                        if (!state->running || !session->reconnect_requested
-                            || std::chrono::steady_clock::now() >= session->reconnect_deadline
-                            || !find_worker(state->workers, identity.id,
-                                identity.generation, identity.process_instance_id)) {
-                            return core::Status::error(
-                                core::ErrorCode::Cancelled,
-                                "Worker reconnect is no longer active");
-                        }
-                        channel_epoch = ++session->channel_epoch;
-                        session->channel = channel;
-                        session->heartbeat_pending = false;
+            bool can_launch{};
+            std::uint64_t next_generation{};
+            {
+                std::lock_guard lock(state->mutex);
+                can_launch = state->running && !session->process.valid()
+                    && session->restart_scheduled
+                    && std::chrono::steady_clock::now() >= session->next_restart_time;
+                if (can_launch) {
+                    if (session->info.generation
+                        == std::numeric_limits<std::uint64_t>::max()) {
+                        const auto worker_it = std::find_if(
+                            state->workers.begin(), state->workers.end(),
+                            [&session](const WorkerInfo& worker) {
+                                return worker.id == session->info.id;
+                            });
+                        if (worker_it != state->workers.end())
+                            (void)transition(*worker_it, WorkerState::Failed);
+                        session->restart_scheduled = false;
+                        can_launch = false;
+                    } else {
+                        next_generation = session->info.generation + 1U;
                     }
+                }
+            }
 
-                    const auto weak_state = std::weak_ptr<SharedState>{state};
-                    const auto weak_executor =
-                        std::weak_ptr<ipc::AsyncSerialExecutor>{executor};
-                    const auto weak_session = std::weak_ptr<WorkerSession>{session};
-                    auto start_status = channel->start(
-                        [weak_state, weak_executor, weak_session, identity, channel_epoch](
-                            core::Status read_status, protocol::v1::Envelope) {
-                            if (read_status)
-                                return;
-                            const auto callback_state = weak_state.lock();
-                            const auto callback_executor = weak_executor.lock();
-                            const auto callback_session = weak_session.lock();
-                            if (!callback_state || !callback_executor || !callback_session)
-                                return;
-                            post_control(callback_executor,
-                                [callback_state, callback_session, identity, channel_epoch] {
-                                    std::lock_guard lock(callback_state->mutex);
-                                    if (!callback_state->running
-                                        || callback_session->channel_epoch != channel_epoch)
-                                        return;
-                                    auto* worker = find_worker(callback_state->workers,
-                                        identity.id, identity.generation,
-                                        identity.process_instance_id);
-                                    if (worker)
-                                        (void)transition(*worker, WorkerState::Unhealthy);
-                                    if (!callback_session->reconnect_requested) {
-                                        callback_session->reconnect_deadline =
-                                            std::chrono::steady_clock::now()
-                                            + kReconnectWindow;
-                                    }
-                                    callback_session->reconnect_requested = true;
-                                });
-                        });
-                    if (!start_status) {
-                        channel->close();
+            if (can_launch) {
+                auto spec = session->process_spec;
+                const auto generation_arg = std::find(
+                    spec.arguments.begin(), spec.arguments.end(), "--generation");
+                if (generation_arg == spec.arguments.end()
+                    || std::next(generation_arg) == spec.arguments.end()) {
+                    (void)invoke_control(executor, [state, session] {
                         std::lock_guard lock(state->mutex);
-                        if (session->channel_epoch == channel_epoch) {
-                            session->channel.reset();
-                            session->heartbeat_pending = false;
-                            session->reconnect_requested =
-                                std::chrono::steady_clock::now()
-                                < session->reconnect_deadline;
-                        }
-                        return start_status;
-                    }
+                        const auto worker_it = std::find_if(
+                            state->workers.begin(), state->workers.end(),
+                            [&session](const WorkerInfo& worker) {
+                                return worker.id == session->info.id;
+                            });
+                        if (worker_it != state->workers.end())
+                            (void)transition(*worker_it, WorkerState::Failed);
+                        session->restart_scheduled = false;
+                    });
+                    continue;
+                }
+                *std::next(generation_arg) = std::to_string(next_generation);
 
-                    {
+                platform::Process replacement;
+                auto launch_status = platform::Process::launch(spec, replacement);
+                if (!launch_status) {
+                    (void)invoke_control(executor, [state, session] {
                         std::lock_guard lock(state->mutex);
-                        if (!state->running || session->channel_epoch != channel_epoch) {
-                            channel->close();
-                            return core::Status::error(
-                                core::ErrorCode::Cancelled,
-                                "Worker stopped during reconnect activation");
+                        if (!state->running || !session->restart_policy)
+                            return;
+                        const auto worker_it = std::find_if(
+                            state->workers.begin(), state->workers.end(),
+                            [&session](const WorkerInfo& worker) {
+                                return worker.id == session->info.id;
+                            });
+                        if (worker_it == state->workers.end())
+                            return;
+                        const auto decision = session->restart_policy->record_failure(
+                            RestartPolicy::Clock::now());
+                        if (!decision.allowed) {
+                            (void)transition(*worker_it, WorkerState::Failed);
+                            session->restart_scheduled = false;
+                        } else {
+                            (void)transition(*worker_it, WorkerState::Backoff);
+                            session->restart_scheduled = true;
+                            session->next_restart_time =
+                                RestartPolicy::Clock::now() + decision.delay;
                         }
-                        auto* worker = find_worker(state->workers, identity.id,
-                            identity.generation, identity.process_instance_id);
-                        if (!worker) {
-                            channel->close();
-                            return core::Status::error(
-                                core::ErrorCode::Cancelled,
-                                "Worker identity changed during reconnect activation");
-                        }
+                    });
+                    continue;
+                }
+
+                session->process = std::move(replacement);
+                const auto launch_status_update = invoke_control(
+                    executor, [state, session, next_generation] {
+                        std::lock_guard lock(state->mutex);
+                        if (!state->running)
+                            return core::Status::error(core::ErrorCode::Cancelled,
+                                                       "Supervisor stopped during Worker launch");
+                        auto worker_it = std::find_if(
+                            state->workers.begin(), state->workers.end(),
+                            [&session](const WorkerInfo& worker) {
+                                return worker.id == session->info.id;
+                            });
+                        if (worker_it == state->workers.end())
+                            return core::Status::error(core::ErrorCode::NotFound,
+                                                       "Worker registration disappeared");
+                        session->info.generation = next_generation;
+                        session->info.process_instance_id.clear();
+                        session->info.pid = session->process.pid();
+                        session->info.state = WorkerState::Starting;
+                        session->launch_deadline =
+                            std::chrono::steady_clock::now() + kReconnectWindow;
+                        session->restart_scheduled = false;
                         session->reconnect_requested = false;
-                        (void)transition(*worker, WorkerState::Ready);
+                        session->termination_requested = false;
+                        session->process_failure_handled = false;
+                        session->heartbeat_pending = false;
+                        worker_it->generation = next_generation;
+                        worker_it->process_instance_id.clear();
+                        worker_it->pid = session->info.pid;
+                        worker_it->heartbeat_count = 0;
+                        worker_it->last_heartbeat_ns = 0;
+                        (void)transition(*worker_it, WorkerState::Starting);
+                        return core::Status::ok();
+                    });
+                if (!launch_status_update) {
+                    (void)session->process.terminate();
+                    int exit_code{};
+                    (void)session->process.wait(kForcedShutdownMs, exit_code);
+                    session->process = platform::Process{};
+                    return;
+                }
+            }
+
+            bool needs_accept{};
+            bool replacement_process{};
+            {
+                std::lock_guard lock(state->mutex);
+                needs_accept = state->running && session->process.valid()
+                    && (!session->info.process_instance_id.empty()
+                        ? (session->reconnect_requested
+                           && (!session->channel || !session->channel->is_open()))
+                        : true);
+                replacement_process = session->info.process_instance_id.empty();
+            }
+            if (needs_accept) {
+                ipc::LocalChannel client;
+                const auto accept_status = session->server.accept(
+                    client, kReconnectAcceptPoll);
+                if (accept_status) {
+                    const auto activation_status = activate_connection(
+                        session, std::move(client), replacement_process);
+                    if (!activation_status
+                        && activation_status.code != core::ErrorCode::Timeout
+                        && activation_status.code != core::ErrorCode::Protocol
+                        && activation_status.code != core::ErrorCode::Cancelled) {
+                        // The listener remains available for the next bounded retry.
                     }
-                    return core::Status::ok();
-                });
-            if (!status)
-                channel->close();
+                }
+            }
         }
 
-        std::this_thread::sleep_for(std::chrono::milliseconds{10});
+        std::this_thread::sleep_for(kRestartPollInterval);
     }
 }
 
