@@ -252,6 +252,14 @@ int main(int argc, char** argv)
     const auto duplicate_status = runtime.add_worker(dynamic_spec);
     if (duplicate_status.code != bakuon::core::ErrorCode::AlreadyExists)
         return fail("duplicate Worker ID was not rejected");
+    const bakuon::supervisor::WorkerSpec reserved_args_spec{
+        "worker-reserved", argv[1], {"--worker-id", "spoofed"}, {}};
+    const auto reserved_args_status = runtime.add_worker(reserved_args_spec);
+    if (reserved_args_status.code != bakuon::core::ErrorCode::InvalidArgument
+        || runtime.worker("worker-reserved"))
+        return fail("WorkerSpec allowed caller arguments to override Supervisor identity");
+    if (runtime.remove_worker("worker-unknown").code != bakuon::core::ErrorCode::NotFound)
+        return fail("removing an unknown Worker ID did not return NotFound");
     workers = runtime.workers();
     if (workers.size() != worker_count + 1U)
         return fail("dynamic Worker addition changed existing membership unexpectedly");

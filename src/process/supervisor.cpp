@@ -1079,7 +1079,7 @@ core::Status Supervisor::add_worker(const WorkerSpec& spec)
 {
     std::unique_lock lifecycle_lock(lifecycle_mutex_);
     const auto valid_id = !spec.id.empty() && spec.id.size() <= 64U
-        && std::all_of(spec.id.begin(), spec.id.end(), [](unsigned char value) {
+        && std::all_of(spec.id.begin(), spec.id.end(), [](char value) {
             return (value >= 'a' && value <= 'z')
                 || (value >= 'A' && value <= 'Z')
                 || (value >= '0' && value <= '9')
