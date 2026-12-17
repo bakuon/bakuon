@@ -29,6 +29,7 @@ enum class WorkerState : std::uint8_t {
     Starting,
     Handshaking,
     Ready,
+    Draining,
     Unhealthy,
     Exited,
     Backoff,
@@ -67,6 +68,9 @@ public:
                                      std::size_t worker_count = 1);
     [[nodiscard]] core::Status stop();
     [[nodiscard]] core::Status add_worker(const WorkerSpec& spec);
+    [[nodiscard]] core::Status remove_worker(
+        std::string_view worker_id,
+        std::chrono::milliseconds graceful_timeout = std::chrono::seconds{3});
     [[nodiscard]] std::vector<WorkerInfo> workers() const;
     [[nodiscard]] std::optional<WorkerInfo> worker(std::string_view worker_id) const;
     [[nodiscard]] core::Status ping(std::size_t index);

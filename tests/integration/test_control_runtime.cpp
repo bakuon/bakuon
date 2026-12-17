@@ -237,6 +237,25 @@ int main(int argc, char** argv)
             return fail("periodic heartbeat was not observed for every worker");
     }
 
+    const bakuon::supervisor::WorkerSpec dynamic_spec{
+        "worker-dynamic", argv[1], {}, {}};
+    status = runtime.add_worker(dynamic_spec);
+    if (!status)
+        return fail("Supervisor failed to add a Worker while already running");
+    const auto dynamic_worker = runtime.worker("worker-dynamic");
+    if (!dynamic_worker || !dynamic_worker->ready
+        || dynamic_worker->state != bakuon::supervisor::WorkerState::Ready
+        || dynamic_worker->generation != 1U
+        || !runtime.ping("worker-dynamic")) {
+        return fail("dynamically added Worker was not published Ready or did not answer Ping");
+    }
+    const auto duplicate_status = runtime.add_worker(dynamic_spec);
+    if (duplicate_status.code != bakuon::core::ErrorCode::AlreadyExists)
+        return fail("duplicate Worker ID was not rejected");
+    workers = runtime.workers();
+    if (workers.size() != worker_count + 1U)
+        return fail("dynamic Worker addition changed existing membership unexpectedly");
+
     std::vector<std::future<bakuon::core::Status>> ping_results;
     ping_results.reserve(worker_count);
     for (std::size_t index = 0; index < worker_count; ++index) {
