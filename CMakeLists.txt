@@ -74,7 +74,7 @@ target_include_directories(
 )
 target_link_libraries(bakuon_platform PUBLIC bakuon::core Threads::Threads PRIVATE bakuon::warnings)
 
-add_library(bakuon_memory src/memory/shared_memory_segment.cpp)
+add_library(bakuon_memory src/memory/shared_memory_segment.cpp src/memory/data_plane.cpp)
 add_library(bakuon::memory ALIAS bakuon_memory)
 target_include_directories(
     bakuon_memory
@@ -207,6 +207,26 @@ if(BAKUON_BUILD_TESTS)
     )
     add_test(NAME bakuon.shared_memory.integration COMMAND bakuon-shared-memory-integration)
     set_tests_properties(bakuon.shared_memory.integration PROPERTIES TIMEOUT 15)
+
+    add_executable(bakuon-memory-data-plane-tests tests/unit/test_memory_data_plane.cpp)
+    target_link_libraries(
+        bakuon-memory-data-plane-tests
+        PRIVATE bakuon::memory bakuon::platform bakuon::warnings
+    )
+    add_test(NAME bakuon.memory.data_plane.unit COMMAND bakuon-memory-data-plane-tests)
+    set_tests_properties(bakuon.memory.data_plane.unit PROPERTIES TIMEOUT 15)
+
+    add_executable(bakuon-memory-data-plane-integration
+                   tests/integration/test_shared_memory_data_plane.cpp)
+    target_link_libraries(
+        bakuon-memory-data-plane-integration
+        PRIVATE bakuon::memory bakuon::platform bakuon::warnings
+    )
+    add_test(
+        NAME bakuon.memory.data_plane.integration
+        COMMAND bakuon-memory-data-plane-integration
+    )
+    set_tests_properties(bakuon.memory.data_plane.integration PROPERTIES TIMEOUT 15)
 
     add_executable(bakuon-control-integration tests/integration/test_control_runtime.cpp)
     target_link_libraries(
