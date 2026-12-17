@@ -410,6 +410,15 @@ void Supervisor::reconnect_monitor(
                     if (!state->running)
                         return core::Status::error(core::ErrorCode::Cancelled,
                                                    "Supervisor stopped during handshake");
+                    const auto now = std::chrono::steady_clock::now();
+                    if (replacement_process && now >= session->launch_deadline)
+                        return core::Status::error(core::ErrorCode::Timeout,
+                                                   "Worker replacement handshake expired");
+                    if (!replacement_process
+                        && (!session->reconnect_requested
+                            || now >= session->reconnect_deadline))
+                        return core::Status::error(core::ErrorCode::Timeout,
+                                                   "Worker reconnect window expired");
                     auto worker_it = std::find_if(
                         state->workers.begin(), state->workers.end(),
                         [&identity](const WorkerInfo& worker) {
@@ -1087,6 +1096,7 @@ core::Status Supervisor::ping(std::size_t index)
 
 core::Status Supervisor::recover_worker(std::string_view worker_id)
 {
+    std::lock_guard lifecycle_lock(lifecycle_mutex_);
     if (worker_id.empty() || !control_executor_)
         return core::Status::error(core::ErrorCode::InvalidArgument,
                                    "Worker ID or Supervisor control executor is invalid");
