@@ -9,6 +9,8 @@
 #include <chrono>
 #include <future>
 #include <optional>
+#include <system_error>
+#include <thread>
 #include <string>
 #include <type_traits>
 #include <utility>
@@ -21,6 +23,9 @@ constexpr auto kConnectionTimeout = std::chrono::seconds{5};
 constexpr auto kHandshakeTimeout = std::chrono::seconds{5};
 constexpr auto kRequestTimeout = std::chrono::seconds{2};
 constexpr auto kRequestWaitTimeout = std::chrono::milliseconds{2500};
+constexpr auto kReconnectWindow = std::chrono::seconds{10};
+constexpr auto kReconnectAcceptPoll = std::chrono::milliseconds{5};
+constexpr auto kReconnectHandshakeTimeout = std::chrono::milliseconds{250};
 constexpr int kGracefulShutdownMs = 3000;
 constexpr int kForcedShutdownMs = 2000;
 constexpr std::size_t kMaximumWorkers = 32;
@@ -131,7 +136,10 @@ struct Supervisor::WorkerSession final {
     ipc::LocalChannel server;
     std::shared_ptr<ipc::AsyncFramedChannel> channel;
     WorkerInfo info;
+    std::uint64_t channel_epoch{};
+    std::chrono::steady_clock::time_point reconnect_deadline{};
     bool heartbeat_pending{};
+    bool reconnect_requested{};
 };
 
 struct Supervisor::SharedState final {
@@ -199,6 +207,7 @@ void Supervisor::heartbeat_tick(
         std::shared_ptr<WorkerSession> session;
         protocol::v1::Envelope request;
         std::uint64_t timestamp{};
+        std::uint64_t channel_epoch{};
     };
 
     std::vector<PendingHeartbeat> requests;
@@ -224,7 +233,8 @@ void Supervisor::heartbeat_tick(
             const auto timestamp = monotonic_time_ns();
             request.mutable_heartbeat()->set_monotonic_time_ns(timestamp);
             session->heartbeat_pending = true;
-            requests.push_back({session, std::move(request), timestamp});
+            requests.push_back({session, std::move(request), timestamp,
+                                session->channel_epoch});
         }
     }
 
@@ -236,9 +246,11 @@ void Supervisor::heartbeat_tick(
         const auto runtime_id = state->runtime_id;
         const auto supervisor_id = state->supervisor_process_id;
         const auto timestamp = item.timestamp;
+        const auto channel_epoch = item.channel_epoch;
         const auto send_status = session->channel->async_request(
             item.request, kHeartbeatTimeout,
-            [weak_state, weak_executor, identity, runtime_id, supervisor_id, timestamp](
+            [weak_state, weak_executor, identity, runtime_id, supervisor_id,
+             timestamp, channel_epoch](
                 core::Status result, protocol::v1::Envelope response) mutable {
                 const auto completion_state = weak_state.lock();
                 const auto completion_executor = weak_executor.lock();
@@ -246,7 +258,8 @@ void Supervisor::heartbeat_tick(
                     return;
                 post_control(completion_executor,
                     [completion_state, identity, runtime_id, supervisor_id, timestamp,
-                     result = std::move(result), response = std::move(response)]() mutable {
+                     channel_epoch, result = std::move(result),
+                     response = std::move(response)]() mutable {
                         std::lock_guard lock(completion_state->mutex);
                         if (!completion_state->running)
                             return;
@@ -260,7 +273,8 @@ void Supervisor::heartbeat_tick(
                                     && candidate->info.process_instance_id
                                         == identity.process_instance_id;
                             });
-                        if (!worker || session_it == completion_state->sessions.end())
+                        if (!worker || session_it == completion_state->sessions.end()
+                            || (*session_it)->channel_epoch != channel_epoch)
                             return;
                         (*session_it)->heartbeat_pending = false;
                         const bool valid = result && response.has_heartbeat()
@@ -292,6 +306,191 @@ void Supervisor::heartbeat_tick(
     }
 
     schedule_heartbeat(state, executor, timers);
+}
+
+
+void Supervisor::reconnect_monitor(
+    const std::shared_ptr<SharedState>& state,
+    const std::shared_ptr<ipc::AsyncSerialExecutor>& executor,
+    ipc::AsyncIoRuntime& io_runtime,
+    const std::shared_ptr<ipc::AsyncTimerService>& timers)
+{
+    for (;;) {
+        std::vector<std::shared_ptr<WorkerSession>> pending_sessions;
+        {
+            std::lock_guard lock(state->mutex);
+            if (!state->running)
+                return;
+
+            const auto now = std::chrono::steady_clock::now();
+            for (const auto& session : state->sessions) {
+                if (!session->reconnect_requested)
+                    continue;
+                if (now >= session->reconnect_deadline) {
+                    session->reconnect_requested = false;
+                    continue;
+                }
+                if (!session->channel || !session->channel->is_open())
+                    pending_sessions.push_back(session);
+            }
+        }
+
+        for (const auto& session : pending_sessions) {
+            WorkerInfo identity;
+            std::string runtime_id;
+            {
+                std::lock_guard lock(state->mutex);
+                if (!state->running)
+                    return;
+                if (!session->reconnect_requested
+                    || std::chrono::steady_clock::now() >= session->reconnect_deadline
+                    || (session->channel && session->channel->is_open()))
+                    continue;
+                identity = session->info;
+                runtime_id = state->runtime_id;
+            }
+
+            ipc::LocalChannel client;
+            auto status = session->server.accept(client, kReconnectAcceptPoll);
+            if (!status)
+                continue;
+
+            protocol::v1::Envelope hello;
+            status = client.receive(hello, ipc::kMaxMessageBytes,
+                                    kReconnectHandshakeTimeout);
+            if (!status)
+                continue;
+
+            const bool valid_handshake =
+                hello.has_handshake()
+                && hello.protocol_major() == ipc::kProtocolMajor
+                && hello.protocol_minor() >= ipc::kProtocolMinor
+                && hello.handshake().min_protocol_major() <= ipc::kProtocolMajor
+                && hello.handshake().max_protocol_major() >= ipc::kProtocolMajor
+                && hello.handshake().min_protocol_minor() <= ipc::kProtocolMinor
+                && hello.handshake().max_protocol_minor() >= ipc::kProtocolMinor
+                && hello.runtime_instance_id() == runtime_id
+                && hello.source_instance_id() == identity.process_instance_id
+                && hello.handshake().role() == identity.role
+                && hello.worker_id() == identity.id
+                && hello.worker_generation() == identity.generation;
+            if (!valid_handshake)
+                continue;
+
+            auto acknowledgement = ipc::make_envelope();
+            acknowledgement.set_runtime_instance_id(runtime_id);
+            acknowledgement.set_target_instance_id(identity.process_instance_id);
+            acknowledgement.set_worker_id(identity.id);
+            acknowledgement.set_worker_generation(identity.generation);
+            auto* handshake = acknowledgement.mutable_handshake();
+            handshake->set_min_protocol_major(ipc::kProtocolMajor);
+            handshake->set_max_protocol_major(ipc::kProtocolMajor);
+            handshake->set_min_protocol_minor(ipc::kProtocolMinor);
+            handshake->set_max_protocol_minor(ipc::kProtocolMinor);
+            handshake->set_runtime_version("0.2.0");
+            handshake->set_role("supervisor");
+            status = client.send(acknowledgement, kRequestTimeout);
+            if (!status)
+                continue;
+
+            std::shared_ptr<ipc::AsyncByteStream> stream;
+            status = std::move(client).release_async_stream(io_runtime, stream);
+            if (!status)
+                continue;
+
+            auto channel = std::make_shared<ipc::AsyncFramedChannel>(
+                std::move(stream), timers);
+            status = invoke_control(executor,
+                [state, executor, session, identity, channel, runtime_id]() mutable {
+                    std::uint64_t channel_epoch{};
+                    {
+                        std::lock_guard lock(state->mutex);
+                        if (!state->running || !session->reconnect_requested
+                            || std::chrono::steady_clock::now() >= session->reconnect_deadline
+                            || !find_worker(state->workers, identity.id,
+                                identity.generation, identity.process_instance_id)) {
+                            return core::Status::error(
+                                core::ErrorCode::Cancelled,
+                                "Worker reconnect is no longer active");
+                        }
+                        channel_epoch = ++session->channel_epoch;
+                        session->channel = channel;
+                        session->heartbeat_pending = false;
+                    }
+
+                    const auto weak_state = std::weak_ptr<SharedState>{state};
+                    const auto weak_executor =
+                        std::weak_ptr<ipc::AsyncSerialExecutor>{executor};
+                    const auto weak_session = std::weak_ptr<WorkerSession>{session};
+                    auto start_status = channel->start(
+                        [weak_state, weak_executor, weak_session, identity, channel_epoch](
+                            core::Status read_status, protocol::v1::Envelope) {
+                            if (read_status)
+                                return;
+                            const auto callback_state = weak_state.lock();
+                            const auto callback_executor = weak_executor.lock();
+                            const auto callback_session = weak_session.lock();
+                            if (!callback_state || !callback_executor || !callback_session)
+                                return;
+                            post_control(callback_executor,
+                                [callback_state, callback_session, identity, channel_epoch] {
+                                    std::lock_guard lock(callback_state->mutex);
+                                    if (!callback_state->running
+                                        || callback_session->channel_epoch != channel_epoch)
+                                        return;
+                                    auto* worker = find_worker(callback_state->workers,
+                                        identity.id, identity.generation,
+                                        identity.process_instance_id);
+                                    if (worker)
+                                        (void)transition(*worker, WorkerState::Unhealthy);
+                                    if (!callback_session->reconnect_requested) {
+                                        callback_session->reconnect_deadline =
+                                            std::chrono::steady_clock::now()
+                                            + kReconnectWindow;
+                                    }
+                                    callback_session->reconnect_requested = true;
+                                });
+                        });
+                    if (!start_status) {
+                        channel->close();
+                        std::lock_guard lock(state->mutex);
+                        if (session->channel_epoch == channel_epoch) {
+                            session->channel.reset();
+                            session->heartbeat_pending = false;
+                            session->reconnect_requested =
+                                std::chrono::steady_clock::now()
+                                < session->reconnect_deadline;
+                        }
+                        return start_status;
+                    }
+
+                    {
+                        std::lock_guard lock(state->mutex);
+                        if (!state->running || session->channel_epoch != channel_epoch) {
+                            channel->close();
+                            return core::Status::error(
+                                core::ErrorCode::Cancelled,
+                                "Worker stopped during reconnect activation");
+                        }
+                        auto* worker = find_worker(state->workers, identity.id,
+                            identity.generation, identity.process_instance_id);
+                        if (!worker) {
+                            channel->close();
+                            return core::Status::error(
+                                core::ErrorCode::Cancelled,
+                                "Worker identity changed during reconnect activation");
+                        }
+                        session->reconnect_requested = false;
+                        (void)transition(*worker, WorkerState::Ready);
+                    }
+                    return core::Status::ok();
+                });
+            if (!status)
+                channel->close();
+        }
+
+        std::this_thread::sleep_for(std::chrono::milliseconds{10});
+    }
 }
 
 core::Status Supervisor::start(std::string_view worker_executable,
@@ -442,26 +641,37 @@ core::Status Supervisor::start(std::string_view worker_executable,
         session->channel = std::make_shared<ipc::AsyncFramedChannel>(
             std::move(stream), timer_service_);
 
+        session->channel_epoch = 1U;
         const auto weak_state = std::weak_ptr<SharedState>{state_};
         const auto weak_executor = std::weak_ptr<ipc::AsyncSerialExecutor>{control_executor_};
+        const auto weak_session = std::weak_ptr<WorkerSession>{session};
         const auto identity = session->info;
+        const auto channel_epoch = session->channel_epoch;
         status = session->channel->start(
-            [weak_state, weak_executor, identity](core::Status read_status,
-                                                   protocol::v1::Envelope) {
+            [weak_state, weak_executor, weak_session, identity, channel_epoch](
+                core::Status read_status, protocol::v1::Envelope) {
                 if (read_status)
                     return;
                 const auto state = weak_state.lock();
                 const auto executor = weak_executor.lock();
-                if (!state || !executor)
+                const auto callback_session = weak_session.lock();
+                if (!state || !executor || !callback_session)
                     return;
-                post_control(executor, [state, identity] {
+                post_control(executor, [state, callback_session, identity, channel_epoch] {
                     std::lock_guard lock(state->mutex);
                     if (!state->running && !state->starting)
+                        return;
+                    if (callback_session->channel_epoch != channel_epoch)
                         return;
                     auto* worker = find_worker(state->workers, identity.id,
                         identity.generation, identity.process_instance_id);
                     if (worker)
                         (void)transition(*worker, WorkerState::Unhealthy);
+                    if (!callback_session->reconnect_requested) {
+                        callback_session->reconnect_deadline =
+                            std::chrono::steady_clock::now() + kReconnectWindow;
+                    }
+                    callback_session->reconnect_requested = true;
                 });
             });
         if (!status)
@@ -489,6 +699,17 @@ core::Status Supervisor::start(std::string_view worker_executable,
                                        timers = timer_service_] {
         Supervisor::schedule_heartbeat(state, executor, timers);
     });
+    try {
+        reconnect_thread_ = std::thread(
+            [state = state_, executor = control_executor_, runtime = &io_runtime_,
+             timers = timer_service_] {
+                Supervisor::reconnect_monitor(state, executor, *runtime, timers);
+            });
+    } catch (const std::system_error& error) {
+        return fail_start(core::Status::error(
+            core::ErrorCode::Internal, "failed to start Worker reconnect monitor",
+            error.code().value()));
+    }
     return core::Status::ok();
 }
 
@@ -611,6 +832,8 @@ core::Status Supervisor::stop()
     });
     if (timers && snapshot.first != 0)
         timers->cancel(snapshot.first);
+    if (reconnect_thread_.joinable())
+        reconnect_thread_.join();
 
     auto first_error = core::Status::ok();
     std::vector<std::future<core::Status>> shutdown_results;
