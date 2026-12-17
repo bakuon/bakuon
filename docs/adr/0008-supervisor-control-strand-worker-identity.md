@@ -36,9 +36,9 @@ P0.2 must establish the concurrency and identity boundary before reconnect/resta
 
 The implemented states are:
 
-Starting -> Handshaking -> Ready -> Unhealthy/Exited -> Stopping -> Stopped
+Starting -> Handshaking -> Ready -> Unhealthy -> Stopping -> Stopped
 
-Failure transitions may occur from Starting or Handshaking; shutdown may transition any non-stopped state to Stopping. ready is derived from state == Ready and is retained as a compatibility field in WorkerInfo.
+Failure transitions may occur from Starting or Handshaking; channel disconnect and heartbeat failure move a live registration to Unhealthy. Exited remains reserved for a future lifecycle monitor because Process::running() reaps on POSIX and must not be called concurrently from an I/O callback. Shutdown may transition any non-stopped state to Stopping. ready is derived from state == Ready and is retained as a compatibility field in WorkerInfo.
 
 P0.2 does not implement Backoff, automatic reconnect, process restart, restart budgets, or dynamic membership. Those remain P0.3/P0.4.
 

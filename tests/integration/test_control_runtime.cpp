@@ -138,8 +138,8 @@ int main(int argc, char** argv)
         || !wait_until_worker_unready(runtime, 0U))
         return fail("worker process exit was not detected by the supervisor");
     workers = runtime.workers();
-    if (workers.front().state != bakuon::supervisor::WorkerState::Exited)
-        return fail("terminated Worker was not distinguished from an unhealthy live Worker");
+    if (workers.front().state != bakuon::supervisor::WorkerState::Unhealthy)
+        return fail("transport disconnect did not mark the Worker unhealthy");
 
     constexpr std::size_t shutdown_race_count = 32U;
     std::barrier shutdown_gate{static_cast<std::ptrdiff_t>(shutdown_race_count + 1U)};
