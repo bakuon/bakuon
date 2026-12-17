@@ -78,7 +78,8 @@ void post_control(const std::shared_ptr<ipc::AsyncSerialExecutor>& executor,
         return to == WorkerState::Unhealthy || to == WorkerState::Exited
             || to == WorkerState::Stopping;
     case WorkerState::Unhealthy:
-        return to == WorkerState::Exited || to == WorkerState::Stopping;
+        return to == WorkerState::Ready || to == WorkerState::Exited
+            || to == WorkerState::Stopping;
     case WorkerState::Exited:
         return to == WorkerState::Stopping || to == WorkerState::Stopped;
     case WorkerState::Stopping:
