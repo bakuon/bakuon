@@ -130,16 +130,18 @@ core::Status Supervisor::start_on_control(std::string_view worker_executable,
         return failure;
     };
 
-    if (next_generation_ == 0)
-        return fail_start(core::Status::error(
-            core::ErrorCode::Internal, "worker generation counter is exhausted"));
-
     for (std::size_t index = 0; index < worker_count; ++index) {
+        if (next_generation_ == 0)
+            return fail_start(core::Status::error(
+                core::ErrorCode::Internal, "worker generation counter is exhausted"));
         auto session = std::make_unique<WorkerSession>();
         const auto endpoint = platform::default_endpoint_for_runtime(
             runtime_id_ + "-" + std::to_string(index));
         const auto worker_id = runtime_id_ + "/worker/" + std::to_string(index);
-        const auto generation = next_generation_++;
+        const auto generation = next_generation_;
+        next_generation_ = next_generation_ == std::numeric_limits<std::uint64_t>::max()
+            ? 0
+            : next_generation_ + 1U;
         session->identity = {worker_id, generation, {}};
         session->info.id = worker_id;
         session->info.endpoint = endpoint;
@@ -175,13 +177,16 @@ core::Status Supervisor::start_on_control(std::string_view worker_executable,
             return fail_start(status);
 
         if (!hello.has_handshake() || hello.protocol_major() != ipc::kProtocolMajor
+            || hello.protocol_minor() != ipc::kProtocolMinor
             || hello.runtime_instance_id() != runtime_id_
             || hello.source_instance_id().empty()
             || hello.worker_id() != current.identity.worker_id
             || hello.worker_generation() != current.identity.generation
             || hello.handshake().role().empty()
             || hello.handshake().min_protocol_major() > ipc::kProtocolMajor
-            || hello.handshake().max_protocol_major() < ipc::kProtocolMajor) {
+            || hello.handshake().max_protocol_major() < ipc::kProtocolMajor
+            || hello.handshake().min_protocol_minor() > ipc::kProtocolMinor
+            || hello.handshake().max_protocol_minor() < ipc::kProtocolMinor) {
             return fail_start(core::Status::error(
                 core::ErrorCode::VersionMismatch,
                 "worker handshake is invalid or incompatible"));
@@ -253,7 +258,10 @@ core::Status Supervisor::start_on_control(std::string_view worker_executable,
                             session.heartbeat_pending = false;
                             return;
                         }
-                        if (message.runtime_instance_id() != expected_runtime_id
+                        if (message.protocol_major() != ipc::kProtocolMajor
+                            || message.protocol_minor() != ipc::kProtocolMinor
+                            || message.runtime_instance_id() != expected_runtime_id
+                            || message.target_instance_id() != supervisor_process_instance_id_
                             || !matches_worker_identity(
                                 identity, message.worker_id(),
                                 message.worker_generation(),
