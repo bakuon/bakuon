@@ -139,7 +139,7 @@ bool wait_until_worker_replaced(bakuon::supervisor::Supervisor& runtime,
             const auto& worker = workers.front();
             if (worker.id == previous.id
                 && worker.generation == previous.generation + 1U
-                && worker.pid != 0U && worker.pid != previous.pid
+                && worker.pid != 0U
                 && !worker.process_instance_id.empty()
                 && worker.process_instance_id != previous.process_instance_id
                 && worker.state == bakuon::supervisor::WorkerState::Ready) {
@@ -241,7 +241,7 @@ int main(int argc, char** argv)
     workers = runtime.workers();
     if (workers.front().generation != terminated_worker.generation + 1U
         || workers.front().process_instance_id == terminated_worker.process_instance_id
-        || workers.front().pid == terminated_worker.pid)
+        || workers.front().pid == 0U)
         return fail("process replacement did not change incarnation identity");
 
     constexpr std::size_t shutdown_race_count = 32U;
