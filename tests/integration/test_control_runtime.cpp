@@ -107,6 +107,27 @@ bool terminate_worker(unsigned long pid)
 #endif
 }
 
+bool set_test_environment(std::string_view name, std::string_view value)
+{
+    const std::string variable{name};
+    const std::string setting{value};
+#if defined(_WIN32)
+    return _putenv_s(variable.c_str(), setting.c_str()) == 0;
+#else
+    return ::setenv(variable.c_str(), setting.c_str(), 1) == 0;
+#endif
+}
+
+bool clear_test_environment(std::string_view name)
+{
+    const std::string variable{name};
+#if defined(_WIN32)
+    return _putenv_s(variable.c_str(), "") == 0;
+#else
+    return ::unsetenv(variable.c_str()) == 0;
+#endif
+}
+
 bool wait_until_worker_ready(bakuon::supervisor::Supervisor& runtime,
                              const bakuon::supervisor::WorkerInfo& identity)
 {
@@ -441,6 +462,32 @@ int main(int argc, char** argv)
     status = handshake_failure_runtime.stop();
     if (!status)
         return fail("replacement-handshake failure runtime did not stop cleanly");
+
+    bakuon::supervisor::Supervisor launch_failure_runtime{handshake_policy};
+    status = launch_failure_runtime.start(argv[1], 1U);
+    if (!status)
+        return fail("supervisor failed to launch replacement-launch fault worker");
+    const auto launch_incarnation = launch_failure_runtime.workers().front();
+    if (!set_test_environment("BAKUON_TEST_FAIL_REPLACEMENT_LAUNCH", "worker-0")
+        || !terminate_worker(launch_incarnation.pid)) {
+        (void)clear_test_environment("BAKUON_TEST_FAIL_REPLACEMENT_LAUNCH");
+        (void)launch_failure_runtime.stop();
+        return fail("could not configure or trigger replacement-launch failure");
+    }
+    const bool launch_failed_closed = wait_until_worker_failed(launch_failure_runtime);
+    const bool launch_injection_cleared =
+        clear_test_environment("BAKUON_TEST_FAIL_REPLACEMENT_LAUNCH");
+    const auto launch_failed_worker = launch_failure_runtime.workers().front();
+    if (!launch_failed_closed || !launch_injection_cleared
+        || launch_failed_worker.state != bakuon::supervisor::WorkerState::Failed
+        || launch_failed_worker.ready
+        || launch_failed_worker.generation != launch_incarnation.generation) {
+        (void)launch_failure_runtime.stop();
+        return fail("replacement launch failure did not converge safely to Failed");
+    }
+    status = launch_failure_runtime.stop();
+    if (!status)
+        return fail("replacement-launch failure runtime did not stop cleanly");
 
     bakuon::supervisor::Supervisor delayed_runtime;
     status = delayed_runtime.start(argv[7], 1U);
