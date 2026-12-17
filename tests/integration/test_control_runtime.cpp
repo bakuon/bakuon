@@ -102,9 +102,18 @@ int main(int argc, char** argv)
     auto workers = runtime.workers();
     if (workers.size() != worker_count)
         return fail("supervisor registered an unexpected worker count");
-    for (const auto& worker : workers) {
-        if (!worker.ready || worker.pid == 0 || worker.id.empty())
-            return fail("worker registration state is invalid");
+    for (std::size_t index = 0; index < workers.size(); ++index) {
+        const auto& worker = workers[index];
+        if (!worker.ready || worker.state != bakuon::supervisor::WorkerState::Ready
+            || worker.pid == 0 || worker.id.empty() || worker.generation == 0
+            || worker.process_instance_id.empty())
+            return fail("worker registration identity or lifecycle state is invalid");
+        for (std::size_t other = index + 1U; other < workers.size(); ++other) {
+            if (worker.id == workers[other].id
+                || worker.generation == workers[other].generation
+                || worker.process_instance_id == workers[other].process_instance_id)
+                return fail("worker identity tuple is not unique");
+        }
     }
 
     std::this_thread::sleep_for(std::chrono::milliseconds{1400});
@@ -163,9 +172,26 @@ int main(int argc, char** argv)
 
     workers = runtime.workers();
     for (const auto& worker : workers) {
-        if (worker.ready)
-            return fail("worker remained marked ready after shutdown");
+        if (worker.ready || worker.state != bakuon::supervisor::WorkerState::Stopped)
+            return fail("worker lifecycle state did not settle at Stopped");
     }
+
+    const auto previous_generation = workers.front().generation;
+    const auto previous_process_instance = workers.front().process_instance_id;
+    status = runtime.start(argv[1], 1U);
+    if (!status)
+        return fail("supervisor could not start a new Runtime generation");
+    const auto restarted_workers = runtime.workers();
+    if (restarted_workers.size() != 1U
+        || restarted_workers.front().generation <= previous_generation
+        || restarted_workers.front().process_instance_id.empty()
+        || restarted_workers.front().process_instance_id == previous_process_instance) {
+        (void)runtime.stop();
+        return fail("Worker generation did not advance across process relaunch");
+    }
+    status = runtime.stop();
+    if (!status)
+        return fail("supervisor failed to stop after generation monotonicity check");
 
     bakuon::supervisor::Supervisor heartbeat_fault_runtime;
     status = heartbeat_fault_runtime.start(argv[2], 1U);

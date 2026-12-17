@@ -19,13 +19,13 @@ This matrix records the P0 asynchronous control-plane implementation. It does no
 | Supervisor heartbeat and concurrent Worker requests | Control integration test exercises multi-Worker heartbeat and PING | Implemented |
 | Worker process exit changes readiness | Control integration test terminates a live Worker and waits for unready state | Implemented |
 | Concurrent idempotent shutdown | Control integration test calls `stop()` from two threads | Implemented |
-| Heartbeat timeout fault injection | Dedicated worker executable intentionally drops heartbeat responses; integration test verifies readiness is revoked | Added; local build/test blocked by missing required dependencies |
-| Timeout/cancel/disconnect/close terminal race | Controlled stream/timer stress test races all terminal paths for 256 iterations and checks exactly-once completion | Added; local build/test blocked by missing required dependencies |
-| Write failure/close queue drain race | Controlled stream stress test races write failure against close for 256 iterations and checks all queued completions | Added; local build/test blocked by missing required dependencies |
-| Partial write queue ordering | Controlled stream completes writes in 2-byte fragments and verifies concatenated frame order | Added; local build/test blocked by missing required dependencies |
-| Supervisor shutdown with in-flight requests | Control integration test starts 32 concurrent PING requests while two threads call `stop()` | Added; local build/test blocked by missing required dependencies |
+| Heartbeat timeout fault injection | Dedicated worker executable intentionally drops heartbeat responses; integration test verifies readiness is revoked | CI passed on Ubuntu GCC, Ubuntu Clang and Windows MSVC; macOS job blocked earlier in compilation by libc++ lacking `std::jthread`/`std::stop_token` declarations in the current runner |
+| Timeout/cancel/disconnect/close terminal race | Controlled stream/timer stress test races all terminal paths for 256 iterations and checks exactly-once completion | CI passed on Ubuntu GCC, Ubuntu Clang and Windows MSVC; macOS job failed before tests at compilation |
+| Write failure/close queue drain race | Controlled stream stress test races write failure against close for 256 iterations and checks all queued completions | CI passed on Ubuntu GCC, Ubuntu Clang and Windows MSVC; macOS job failed before tests at compilation |
+| Partial write queue ordering | Controlled stream completes writes in 2-byte fragments and verifies concatenated frame order | CI passed on Ubuntu GCC, Ubuntu Clang and Windows MSVC; macOS job failed before tests at compilation |
+| Supervisor shutdown with in-flight requests | Control integration test starts 32 concurrent PING requests while two threads call `stop()` | CI passed on Ubuntu GCC, Ubuntu Clang and Windows MSVC; macOS job failed before tests at compilation |
 | OS-specific transport isolation | CMake selects Windows Named Pipe or POSIX Unix socket translation unit | Implemented |
-| macOS process ID declaration | POSIX platform source includes `unistd.h` | Fix committed; CI verification pending |
+| macOS process ID declaration | POSIX platform source includes `unistd.h` | Fix committed; the remaining macOS failure is a separate C++ standard-library portability issue with `std::jthread`/`std::stop_token` |
 
 ## CI matrix
 
@@ -34,9 +34,9 @@ Every implementation commit triggers the repository `c++ ci` pull-request workfl
 - Ubuntu 24.04 / GCC
 - Ubuntu 24.04 / Clang
 - Windows 2022 / MSVC
-- macOS 14 / Apple Clang
+- macOS 15 / Apple Clang
 
-A commit is accepted only when all required jobs for the commit are green. The platform validation table is updated from actual job results, not from workflow dispatch or queue status alone.
+A commit is accepted only when all required jobs for the commit are green. The 2026-12-16 P0.1 run (`49776968636`) passed Ubuntu 24.04/GCC, Ubuntu 24.04/Clang and Windows 2022/MSVC; macOS 15/Apple Clang failed during compilation of `src/ipc/local_channel.cpp` because the runner's libc++ did not provide `std::jthread` and `std::stop_token`. P0.2 carries a portability fix replacing those usages with `std::thread` plus explicit joins; macOS remains unvalidated until the new CI run passes.
 
 ## Follow-on gaps (not part of this acceptance claim)
 

@@ -4,14 +4,15 @@ C++20 cross-platform multi-process desktop runtime. The repository is bootstrapp
 
 ## Current implementation status
 
-This first repository slice establishes:
-- CMake target boundaries for `bakuon_core`, `bakuon_platform`, CLI and unit tests.
-- OS/architecture/compiler probe.
+The current repository slice establishes:
+- CMake target boundaries for Core, Platform, IPC, Supervisor, CLI and Worker.
+- OS/architecture/compiler probe and process-instance identity.
 - Native shared-memory create/map/unmap with RAII on Windows and POSIX platforms.
-- Overflow-safe offset/length validation.
-- Linux/GCC local build verification.
+- Protobuf control protocol, length-prefixed local IPC, asynchronous request multiplexing and bounded queues.
+- Supervisor-managed Worker launch, protocol handshake, heartbeat, Ping/Pong and graceful/forced shutdown.
+- Worker identity fencing with logical Worker ID, process Generation and Process Instance ID.
 
-Not yet implemented: Supervisor/Worker lifecycle, Protobuf control IPC, buffer pools/rings, Resource Registry/Lease recovery, GPU sharing, RHI, Qt frontend and plugin runtime. These remain P0 follow-up slices; they are not represented as completed.
+Not yet implemented: automatic reconnect/restart policy, dynamic Worker membership and drain, buffer pools/rings, Resource Registry/Lease recovery, GPU sharing, RHI, Qt frontend and plugin runtime. These remain P0/P1 follow-up slices; they are not represented as completed.
 
 ## Requirements
 
@@ -60,7 +61,7 @@ The supervisor starts a separate worker process, performs a Protobuf handshake, 
 - Supervisor starts worker, negotiates protocol major version, sends ping and shuts it down.
 
 ## Explicit limitations
-This is the first synchronous control-plane vertical slice. Heartbeat monitoring, reconnect policy, async multiplexed request dispatch, Windows Job Objects, POSIX process groups, endpoint ACL hardening, worker registry persistence, and full crash supervision remain follow-up tasks. The server currently accepts one worker connection per Supervisor instance. The process-launch API currently supports executable/argv and working directory only.
+The current control-plane implementation uses asynchronous multiplexed request dispatch and heartbeat monitoring. Automatic reconnect/restart, Windows Job Objects, POSIX process groups, endpoint ACL hardening, persistent Worker registry, and full crash supervision remain follow-up tasks. Each Supervisor currently creates one isolated local endpoint per Worker. The process-launch API currently supports executable/argv and working directory only.
 
 ## Presets
 
