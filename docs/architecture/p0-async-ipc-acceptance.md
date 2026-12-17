@@ -19,7 +19,7 @@ This matrix records the P0 asynchronous control-plane implementation. It does no
 | Supervisor heartbeat and concurrent Worker requests | Control integration test exercises multi-Worker heartbeat and PING | Implemented |
 | Worker process exit changes readiness | Control integration test terminates a live Worker and waits for unready state | Implemented |
 | Concurrent idempotent shutdown | Control integration test calls `stop()` from two threads | Implemented |
-| Heartbeat timeout fault injection | Dedicated worker executable intentionally drops heartbeat responses; integration test verifies readiness is revoked | Added; project owner reports Linux GCC/Clang and Windows MSVC CI build/tests passed; macOS build failure remains open |
+| Heartbeat timeout fault injection | Dedicated worker executable intentionally drops heartbeat responses; integration test verifies readiness is revoked | Added; project owner confirms the P0.2 merged-branch CI matrix passed on Linux GCC, Linux Clang, Windows MSVC, and macOS Apple Clang |
 | Timeout/cancel/disconnect/close terminal race | Controlled stream/timer stress test races all terminal paths for 256 iterations and checks exactly-once completion | Added; project owner reports Linux GCC/Clang and Windows MSVC CI build/tests passed; macOS build failure remains open |
 | Write failure/close queue drain race | Controlled stream stress test races write failure against close for 256 iterations and checks all queued completions | Added; project owner reports Linux GCC/Clang and Windows MSVC CI build/tests passed; macOS build failure remains open |
 | Partial write queue ordering | Controlled stream completes writes in 2-byte fragments and verifies concatenated frame order | Added; project owner reports Linux GCC/Clang and Windows MSVC CI build/tests passed; macOS build failure remains open |
@@ -36,7 +36,7 @@ Every implementation commit triggers the repository `c++ ci` pull-request workfl
 - Windows 2022 / MSVC
 - macOS 15 / Apple Clang
 
-P0.1 is accepted by project-owner decision with Linux GCC/Clang and Windows MSVC build/tests reported green; macOS 15 build failure is explicitly deferred to the P0.2 implementation branch and must be closed with an actual successful rerun before cross-platform lifecycle validation is marked complete. The platform validation table is updated from actual job results, not from workflow dispatch or queue status alone.
+P0.1 is accepted. The project owner confirms that the P0.2 merged branch passed the complete CI matrix (Ubuntu 24.04/GCC, Ubuntu 24.04/Clang, Windows 2022/MSVC, macOS 15/Apple Clang), including the P0.1 tests. The macOS C++20 thread portability fix was included in P0.2. This does not complete the broader P0.5 platform lifecycle stress/sanitizer validation. The platform validation table is updated from actual job results, not from workflow dispatch or queue status alone.
 
 ## Follow-on gaps (not part of this acceptance claim)
 
