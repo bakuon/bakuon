@@ -15,6 +15,8 @@
 
 namespace bakuon::supervisor {
 
+namespace detail { class ControlStrand; }
+
 struct WorkerInfo
 {
     std::string id;
@@ -49,8 +51,6 @@ public:
 private:
     struct WorkerSession;
 
-    struct ControlStrand;
-
     [[nodiscard]] core::Status start_on_control(std::string_view worker_executable,
                                                 std::size_t worker_count);
     [[nodiscard]] core::Status stop_on_control();
@@ -61,7 +61,8 @@ private:
     static constexpr std::chrono::milliseconds kHeartbeatTimeout{1000};
 
     std::string runtime_id_;
-    std::unique_ptr<ControlStrand> control_strand_;
+    std::string supervisor_process_instance_id_;
+    std::unique_ptr<detail::ControlStrand> control_strand_;
     mutable std::mutex mutex_;
     ipc::AsyncIoRuntime io_runtime_;
     std::shared_ptr<ipc::AsyncTimerService> timer_service_;
