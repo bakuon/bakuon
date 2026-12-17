@@ -12,9 +12,9 @@
 #include <iterator>
 #include <limits>
 #include <optional>
+#include <string>
 #include <system_error>
 #include <thread>
-#include <string>
 #include <type_traits>
 #include <utility>
 #include <vector>
@@ -773,16 +773,9 @@ void Supervisor::reconnect_monitor(
                 ipc::LocalChannel client;
                 const auto accept_status = session->server.accept(
                     client, kReconnectAcceptPoll);
-                if (accept_status) {
-                    const auto activation_status = activate_connection(
-                        session, std::move(client), replacement_process);
-                    if (!activation_status
-                        && activation_status.code != core::ErrorCode::Timeout
-                        && activation_status.code != core::ErrorCode::Protocol
-                        && activation_status.code != core::ErrorCode::Cancelled) {
-                        // The listener remains available for the next bounded retry.
-                    }
-                }
+                if (accept_status)
+                    (void)activate_connection(session, std::move(client),
+                                              replacement_process);
             }
         }
 
