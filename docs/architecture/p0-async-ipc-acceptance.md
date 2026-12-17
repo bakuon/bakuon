@@ -25,7 +25,7 @@ This matrix records the P0 asynchronous control-plane implementation. It does no
 | Partial write queue ordering | Controlled stream completes writes in 2-byte fragments and verifies concatenated frame order | Added; project owner reports Linux GCC/Clang and Windows MSVC CI build/tests passed; macOS build failure remains open |
 | Supervisor shutdown concurrent with Ping calls | Control integration test races 32 concurrent PING calls with two stop callers | Added; project owner reports Linux GCC/Clang and Windows MSVC CI build/tests passed; macOS build failure remains open |
 | OS-specific transport isolation | CMake selects Windows Named Pipe or POSIX Unix socket translation unit | Implemented |
-| macOS process ID declaration | POSIX platform source includes `unistd.h` | macOS CI build failure remains unresolved; tracked as a P0.2 follow-up |
+| macOS C++20 thread support | Replace unavailable `std::jthread`/`std::stop_token` usage with `std::thread` plus explicit join in `AsyncIoRuntime` | Fix submitted in P0.2 branch; Apple Clang CI rerun pending |
 
 ## CI matrix
 
