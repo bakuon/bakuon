@@ -264,19 +264,22 @@ int main(int argc, char** argv)
     if (workers.size() != worker_count + 1U)
         return fail("dynamic Worker addition changed existing membership unexpectedly");
 
-    const bakuon::supervisor::WorkerSpec bad_add_spec{
-        "worker-bad-add", argv[5], {}, {}};
-    status = runtime.add_worker(bad_add_spec);
-    if (status || runtime.worker("worker-bad-add"))
-        return fail("failed dynamic Worker handshake left a published registration");
-    const bakuon::supervisor::WorkerSpec retry_add_spec{
-        "worker-bad-add", argv[1], {}, {}};
-    status = runtime.add_worker(retry_add_spec);
-    if (!status || !runtime.ping("worker-bad-add"))
-        return fail("failed dynamic Worker addition did not roll back its ID reservation");
-    status = runtime.remove_worker("worker-bad-add", std::chrono::seconds{2});
-    if (!status || runtime.worker("worker-bad-add"))
-        return fail("graceful removal of a dynamically added Worker failed");
+    for (std::size_t attempt = 0; attempt < 3U; ++attempt) {
+        const auto worker_id = "worker-bad-add-" + std::to_string(attempt);
+        const bakuon::supervisor::WorkerSpec bad_add_spec{
+            worker_id, argv[5], {}, {}};
+        status = runtime.add_worker(bad_add_spec);
+        if (status || runtime.worker(worker_id))
+            return fail("failed dynamic Worker handshake left a published registration");
+        const bakuon::supervisor::WorkerSpec retry_add_spec{
+            worker_id, argv[1], {}, {}};
+        status = runtime.add_worker(retry_add_spec);
+        if (!status || !runtime.ping(worker_id))
+            return fail("failed dynamic Worker addition did not roll back its ID reservation");
+        status = runtime.remove_worker(worker_id, std::chrono::seconds{2});
+        if (!status || runtime.worker(worker_id))
+            return fail("graceful removal of a dynamically added Worker failed");
+    }
 
     const bakuon::supervisor::WorkerSpec drain_spec{
         "worker-drain", argv[7], {}, {}};

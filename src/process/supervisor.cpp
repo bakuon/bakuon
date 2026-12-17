@@ -1140,7 +1140,7 @@ core::Status Supervisor::add_worker(const WorkerSpec& spec)
     };
 
     const auto endpoint = platform::default_endpoint_for_runtime(
-        state_->runtime_id + "-" + spec.id);
+        platform::make_process_instance_id());
     auto status = session->server.listen(endpoint);
     if (!status) {
         rollback();
