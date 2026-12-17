@@ -38,6 +38,8 @@ constexpr auto kReconnectRetryDelay = 50ms;
     hello.set_worker_id(std::string(worker_id));
 #if defined(BAKUON_TEST_WRONG_HANDSHAKE_GENERATION)
     hello.set_worker_generation(generation + 1U);
+#elif defined(BAKUON_TEST_WRONG_REPLACEMENT_HANDSHAKE) 
+    hello.set_worker_generation(generation > 1U ? generation + 1U : generation);
 #else
     hello.set_worker_generation(generation);
 #endif
@@ -205,6 +207,10 @@ int main(int argc, char** argv)
 #if defined(BAKUON_TEST_EXIT_ON_PING)
         if (is_ping)
             return 42;
+#endif
+#if defined(BAKUON_TEST_DELAY_PING_RESPONSE)
+        if (is_ping)
+            std::this_thread::sleep_for(std::chrono::milliseconds{500});
 #endif
 #if defined(BAKUON_TEST_DISCONNECT_ON_FIRST_PING)
         if (is_ping && !disconnected_once) {
