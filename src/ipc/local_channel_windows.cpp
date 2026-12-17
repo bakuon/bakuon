@@ -226,8 +226,10 @@ public:
             if (error == ERROR_IO_PENDING) {
                 status = wait_overlapped(pending_, operation, timeout);
                 if (!status) {
-                    if (status.code == core::ErrorCode::Timeout)
-                        (void)DisconnectNamedPipe(pending_);
+                    if (status.code == core::ErrorCode::Timeout
+                        && !DisconnectNamedPipe(pending_)) {
+                        close_handle(pending_);
+                    }
                     return status;
                 }
                 DWORD ignored{};
