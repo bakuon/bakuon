@@ -158,6 +158,7 @@ struct Supervisor::WorkerSession final {
     bool reconnect_requested{};
     bool restart_scheduled{};
     bool process_failure_handled{};
+    bool termination_requested{};
 };
 
 struct Supervisor::SharedState final {
@@ -545,6 +546,7 @@ void Supervisor::reconnect_monitor(
             session->process_failure_handled = true;
             session->reconnect_requested = false;
             session->restart_scheduled = false;
+            session->termination_requested = false;
             session->channel.reset();
             session->info.state = WorkerState::Exited;
             session->info.last_exit_code = exit_code;
@@ -583,6 +585,7 @@ void Supervisor::reconnect_monitor(
         for (const auto& session : sessions) {
             bool reconnect_expired{};
             bool launch_expired{};
+            bool terminate_requested{};
             bool process_valid{};
             {
                 std::lock_guard lock(state->mutex);
@@ -594,16 +597,21 @@ void Supervisor::reconnect_monitor(
                 launch_expired = session->process.valid()
                     && session->info.process_instance_id.empty()
                     && now >= session->launch_deadline;
+                terminate_requested = session->termination_requested
+                    || reconnect_expired || launch_expired;
+                if (terminate_requested) {
+                    session->termination_requested = true;
+                    session->reconnect_requested = false;
+                }
                 process_valid = session->process.valid();
             }
 
             if (process_valid) {
                 const bool alive = session->process.running();
-                if (alive && (reconnect_expired || launch_expired)) {
+                if (alive && terminate_requested) {
                     std::shared_ptr<ipc::AsyncFramedChannel> channel;
                     {
                         std::lock_guard lock(state->mutex);
-                        session->reconnect_requested = false;
                         channel = session->channel;
                     }
                     if (channel)
@@ -723,6 +731,7 @@ void Supervisor::reconnect_monitor(
                         session->restart_scheduled = false;
                         session->reconnect_requested = false;
                         session->process_failure_handled = false;
+                        session->termination_requested = false;
                         session->heartbeat_pending = false;
                         worker_it->generation = next_generation;
                         worker_it->process_instance_id.clear();
