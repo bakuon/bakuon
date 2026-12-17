@@ -10,6 +10,7 @@
 #include <mutex>
 #include <string>
 #include <string_view>
+#include <thread>
 #include <vector>
 
 namespace bakuon::supervisor {
@@ -70,12 +71,18 @@ private:
         const std::shared_ptr<SharedState>& state,
         const std::shared_ptr<ipc::AsyncSerialExecutor>& executor,
         const std::shared_ptr<ipc::AsyncTimerService>& timers);
+    static void reconnect_monitor(
+        const std::shared_ptr<SharedState>& state,
+        const std::shared_ptr<ipc::AsyncSerialExecutor>& executor,
+        ipc::AsyncIoRuntime& io_runtime,
+        const std::shared_ptr<ipc::AsyncTimerService>& timers);
 
     std::shared_ptr<SharedState> state_;
     std::mutex lifecycle_mutex_;
     ipc::AsyncIoRuntime io_runtime_;
     std::shared_ptr<ipc::AsyncTimerService> timer_service_;
     std::shared_ptr<ipc::AsyncSerialExecutor> control_executor_;
+    std::thread reconnect_thread_;
 };
 
 } // namespace bakuon::supervisor
