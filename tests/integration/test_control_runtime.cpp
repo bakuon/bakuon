@@ -111,11 +111,14 @@ bool wait_until_worker_ready(bakuon::supervisor::Supervisor& runtime,
                              const bakuon::supervisor::WorkerInfo& identity)
 {
     const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds{8};
+    bool observed_disconnect{};
     while (std::chrono::steady_clock::now() < deadline) {
         const auto workers = runtime.workers();
         if (!workers.empty()) {
             const auto& worker = workers.front();
-            if (worker.state == bakuon::supervisor::WorkerState::Ready
+            observed_disconnect = observed_disconnect
+                || worker.state != bakuon::supervisor::WorkerState::Ready;
+            if (observed_disconnect && worker.state == bakuon::supervisor::WorkerState::Ready
                 && worker.id == identity.id
                 && worker.generation == identity.generation
                 && worker.process_instance_id == identity.process_instance_id
