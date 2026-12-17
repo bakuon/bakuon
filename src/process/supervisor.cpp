@@ -349,6 +349,7 @@ void Supervisor::reconnect_monitor(
             return status;
 
         WorkerInfo identity;
+        std::string previous_process_instance_id;
         std::string runtime_id;
         {
             std::lock_guard lock(state->mutex);
@@ -356,6 +357,7 @@ void Supervisor::reconnect_monitor(
                 return core::Status::error(core::ErrorCode::Cancelled,
                                            "Supervisor is stopping");
             identity = session->info;
+            previous_process_instance_id = session->previous_process_instance_id;
             runtime_id = state->runtime_id;
         }
 
@@ -372,8 +374,9 @@ void Supervisor::reconnect_monitor(
             && hello.handshake().role() == identity.role
             && hello.worker_id() == identity.id
             && hello.worker_generation() == identity.generation
-            && (replacement_process || hello.source_instance_id()
-                                             == identity.process_instance_id);
+            && (replacement_process
+                    ? hello.source_instance_id() != previous_process_instance_id
+                    : hello.source_instance_id() == identity.process_instance_id);
         if (!valid_handshake)
             return core::Status::error(core::ErrorCode::Protocol,
                                        "Worker reconnect handshake identity is invalid");
@@ -547,6 +550,7 @@ void Supervisor::reconnect_monitor(
             session->reconnect_requested = false;
             session->restart_scheduled = false;
             session->termination_requested = false;
+            session->heartbeat_pending = false;
             session->channel.reset();
             session->info.state = WorkerState::Exited;
             session->info.last_exit_code = exit_code;
@@ -723,6 +727,8 @@ void Supervisor::reconnect_monitor(
                             return core::Status::error(core::ErrorCode::NotFound,
                                                        "Worker registration disappeared");
                         session->info.generation = next_generation;
+                        session->previous_process_instance_id =
+                            session->info.process_instance_id;
                         session->info.process_instance_id.clear();
                         session->info.pid = session->process.pid();
                         session->info.state = WorkerState::Starting;
