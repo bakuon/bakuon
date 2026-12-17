@@ -402,7 +402,7 @@ void Supervisor::reconnect_monitor(
             auto channel = std::make_shared<ipc::AsyncFramedChannel>(
                 std::move(stream), timers);
             status = invoke_control(executor,
-                [state, executor, session, identity, channel, runtime_id]() mutable {
+                [state, executor, session, identity, channel]() mutable {
                     std::uint64_t channel_epoch{};
                     {
                         std::lock_guard lock(state->mutex);
