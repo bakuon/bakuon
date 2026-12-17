@@ -131,7 +131,7 @@ struct AsyncIoRuntime::Impl final {
     boost::asio::io_context io;
     std::unique_ptr<WorkGuard> work;
     std::shared_ptr<AsioTimerServiceImpl> timers;
-    std::vector<std::jthread> threads;
+    std::vector<std::thread> threads;
 };
 
 AsyncIoRuntime::AsyncIoRuntime() : impl_(std::make_unique<Impl>()) {}
@@ -155,7 +155,7 @@ core::Status AsyncIoRuntime::start(std::size_t thread_count)
         boost::asio::make_work_guard(impl_->io));
     try {
         for (std::size_t index = 0; index < thread_count; ++index) {
-            impl_->threads.emplace_back([this](std::stop_token) {
+            impl_->threads.emplace_back([this] {
                 impl_->io.run();
             });
         }
@@ -174,6 +174,10 @@ void AsyncIoRuntime::stop() noexcept
     if (impl_->timers)
         impl_->timers->shutdown();
     impl_->work.reset();
+    for (auto& thread : impl_->threads) {
+        if (thread.joinable())
+            thread.join();
+    }
     impl_->threads.clear();
 }
 
