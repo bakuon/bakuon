@@ -781,8 +781,8 @@ QueueStatus SpscRing::try_push(const BufferDescriptor& descriptor) noexcept
 
     auto head_ref = std::atomic_ref<std::uint64_t>{header_->head};
     auto tail_ref = std::atomic_ref<std::uint64_t>{header_->tail};
-    const auto head = head_ref.load(std::memory_order_relaxed);
     const auto tail = tail_ref.load(std::memory_order_acquire);
+    const auto head = head_ref.load(std::memory_order_relaxed);
     if (tail > head || head - tail > header_->capacity) {
         return QueueStatus::Corrupt;
     }
