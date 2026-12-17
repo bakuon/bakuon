@@ -153,6 +153,12 @@ if(BAKUON_BUILD_TESTS)
     target_link_libraries(bakuon_test_stale_generation_worker
                           PRIVATE bakuon::ipc bakuon::warnings)
 
+    add_executable(bakuon_test_disconnect_worker apps/worker/main.cpp)
+    target_compile_definitions(bakuon_test_disconnect_worker
+                               PRIVATE BAKUON_TEST_DISCONNECT_ON_FIRST_PING=1)
+    target_link_libraries(bakuon_test_disconnect_worker
+                          PRIVATE bakuon::ipc bakuon::warnings)
+
     add_executable(bakuon_test_wrong_handshake_worker apps/worker/main.cpp)
     target_compile_definitions(bakuon_test_wrong_handshake_worker
                                PRIVATE BAKUON_TEST_WRONG_HANDSHAKE_GENERATION=1)
@@ -167,12 +173,14 @@ if(BAKUON_BUILD_TESTS)
     add_dependencies(bakuon-control-integration bakuon_worker
                      bakuon_test_drop_heartbeat_worker
                      bakuon_test_stale_generation_worker
+                     bakuon_test_disconnect_worker
                      bakuon_test_wrong_handshake_worker)
     add_test(
         NAME bakuon.control.integration
         COMMAND bakuon-control-integration $<TARGET_FILE:bakuon_worker>
                 $<TARGET_FILE:bakuon_test_drop_heartbeat_worker>
                 $<TARGET_FILE:bakuon_test_stale_generation_worker>
+                $<TARGET_FILE:bakuon_test_disconnect_worker>
                 $<TARGET_FILE:bakuon_test_wrong_handshake_worker>
     )
     set_tests_properties(bakuon.control.integration PROPERTIES TIMEOUT 30)
