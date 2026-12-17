@@ -72,9 +72,9 @@ int main()
 
     const auto payload_offset = static_cast<std::uint64_t>(sizeof(bakuon::memory::SegmentHeader));
     constexpr char segment_payload[] = "offset-addressed-shared-memory";
-    auto payload = segment.resolve(payload_offset, sizeof(segment_payload), alignof(char));
-    CHECK(payload.has_value());
-    std::memcpy(payload->data(), segment_payload, sizeof(segment_payload));
+    auto segment_payload_view = segment.resolve(payload_offset, sizeof(segment_payload), alignof(char));
+    CHECK(segment_payload_view.has_value());
+    std::memcpy(segment_payload_view->data(), segment_payload, sizeof(segment_payload));
     CHECK(segment.validate_range(payload_offset, sizeof(segment_payload), 1U));
     CHECK(!segment.validate_range(payload_offset, sizeof(segment_payload), 3U));
     CHECK(!segment.validate_range(
