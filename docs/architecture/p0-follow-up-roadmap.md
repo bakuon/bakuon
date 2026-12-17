@@ -1,13 +1,13 @@
 # P0 后续实施路线
 
 > 状态基线：2026-12-17。本文记录 P0 Async IPC 基础能力验收后的后续实施顺序，是后续任务拆分、进度跟踪和阶段验收的依据。
-> 当前已通过的里程碑仅为 **P0 Async IPC 基础能力**，不代表 P0 全部完成，也不代表可以进入 P1。除非后续 ADR 或明确评审更新本路线，不得跳过依赖顺序直接推进后续阶段。
+> 当前已通过 **P0 Async IPC 基础能力、P0.1 和 P0.2**，不代表 P0 全部完成，也不代表可以进入 P1。除非后续 ADR 或明确评审更新本路线，不得跳过依赖顺序直接推进后续阶段。
 
 ## 总体顺序
 
 | 顺序 | 阶段 | 状态 | 主要目标 |
 |---|---|---|---|
-| P0.1 | Async IPC Reliability & Stress Testing | Accepted (macOS follow-up) | 补齐异步 IPC 并发、故障注入和生命周期压力验证 |
+| P0.1 | Async IPC Reliability & Stress Testing | Accepted | 补齐异步 IPC 并发、故障注入和生命周期压力验证 |
 | P0.2 | Supervisor Control Strand & Worker Identity | Accepted | 建立串行化生命周期控制和稳定 Worker 身份/代际隔离 |
 | P0.3 | Automatic Reconnect & Restart Policy | In Progress | 实现连接恢复、进程重启、退避和重启预算 |
 | P0.4 | Dynamic Worker Membership | Planned | 支持 Worker 动态加入、Drain、移除和优雅/强制停止 |
@@ -112,7 +112,7 @@
 - Linux/macOS Unix Domain Socket：同等生命周期和并发压力测试。
 - 建立/维护 Linux GCC、Linux Clang、Windows MSVC、macOS Apple Clang 的构建与测试结果矩阵。
 - 在可用环境运行 ASan/UBSan/TSan 等适用检查，并记录工具或平台限制。
-- 修复并复测 macOS 当前已知构建问题；在实际成功验证前，不得把 macOS 状态标记为通过。
+- 持续维护四平台构建与测试矩阵；任何后续平台回归都必须有对应修复和复测证据。
 
 验收标准：
 - 每个平台的状态来自实际构建/测试结果，而非仅由 CI workflow 已触发或排队推断。
@@ -145,7 +145,7 @@
 ## 当前进度基线
 
 - [x] P0 Async IPC 基础能力：用户已确认该基础里程碑通过。
-- [x] P0.1 Async IPC Reliability & Stress Testing：项目负责人确认 Linux/Windows CI 构建与测试通过；macOS 构建失败单独跟进，不阻塞 P0.2。
+- [x] P0.1 Async IPC Reliability & Stress Testing：项目负责人确认 P0.2 合并前的完整 CI 矩阵（Linux GCC/Clang、Windows MSVC、macOS Apple Clang）均通过；macOS 线程兼容性问题已随 P0.2 修复。
 - [x] P0.2 Supervisor Control Strand & Worker Identity（项目负责人确认全平台 CI 通过并合入 editor）
 - [ ] P0.3 Automatic Reconnect & Restart Policy（P0.3a 已实现，待 CI；P0.3b～P0.3d 未完成）
 - [ ] P0.4 Dynamic Worker Membership
