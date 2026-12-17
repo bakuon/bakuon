@@ -11,6 +11,7 @@
 #include <string>
 #include <string_view>
 #include <system_error>
+#include <utility>
 
 namespace {
 
@@ -38,7 +39,8 @@ int consume(
     std::string_view name,
     std::uint64_t pool_offset,
     std::uint64_t ring_offset,
-    std::uint64_t event_offset)
+    std::uint64_t event_offset,
+    std::uintptr_t producer_base)
 {
     using namespace bakuon::memory;
 
@@ -48,6 +50,34 @@ int consume(
     if (!segment) {
         std::cerr << "consumer failed to open segment: " << to_string(error) << '\n';
         return EXIT_FAILURE;
+    }
+
+    auto mapping_probe = segment.resolve(pool_offset, 1U, 64U);
+    if (!mapping_probe) {
+        std::cerr << "consumer could not resolve mapping probe\n";
+        return EXIT_FAILURE;
+    }
+    auto consumer_base = reinterpret_cast<std::uintptr_t>(mapping_probe->data())
+        - static_cast<std::uintptr_t>(pool_offset);
+    if (consumer_base == producer_base) {
+        auto alternate = SharedMemorySegment::open(
+            name, static_cast<std::size_t>(kSegmentSize), error);
+        if (!alternate) {
+            std::cerr << "consumer could not create an alternate mapping\n";
+            return EXIT_FAILURE;
+        }
+        segment = std::move(alternate);
+        mapping_probe = segment.resolve(pool_offset, 1U, 64U);
+        if (!mapping_probe) {
+            std::cerr << "consumer could not resolve alternate mapping\n";
+            return EXIT_FAILURE;
+        }
+        consumer_base = reinterpret_cast<std::uintptr_t>(mapping_probe->data())
+            - static_cast<std::uintptr_t>(pool_offset);
+        if (consumer_base == producer_base) {
+            std::cerr << "consumer mapping reused producer address\n";
+            return EXIT_FAILURE;
+        }
     }
 
     auto pool = FixedBufferPool::open(segment, pool_offset, error);
@@ -132,6 +162,14 @@ int produce(std::string_view executable)
         return EXIT_FAILURE;
     }
 
+    auto mapping_probe = segment.resolve(pool_offset, 1U, 64U);
+    if (!mapping_probe) {
+        std::cerr << "producer could not resolve mapping probe\n";
+        return EXIT_FAILURE;
+    }
+    const auto producer_base = reinterpret_cast<std::uintptr_t>(mapping_probe->data())
+        - static_cast<std::uintptr_t>(pool_offset);
+
     auto write_lease = pool.try_acquire();
     if (!write_lease) {
         std::cerr << "producer could not acquire a buffer slot\n";
@@ -152,6 +190,7 @@ int produce(std::string_view executable)
             std::to_string(pool_offset),
             std::to_string(ring_offset),
             std::to_string(event_offset),
+            std::to_string(producer_base),
         },
         {},
     };
@@ -195,16 +234,18 @@ int produce(std::string_view executable)
 
 int main(int argc, char** argv)
 {
-    if (argc == 6 && std::string_view{argv[1]} == "--consumer") {
+    if (argc == 7 && std::string_view{argv[1]} == "--consumer") {
         std::uint64_t pool_offset{};
         std::uint64_t ring_offset{};
         std::uint64_t event_offset{};
+        std::uintptr_t producer_base{};
         if (!parse_integer(std::string_view{argv[3]}, pool_offset)
             || !parse_integer(std::string_view{argv[4]}, ring_offset)
-            || !parse_integer(std::string_view{argv[5]}, event_offset)) {
+            || !parse_integer(std::string_view{argv[5]}, event_offset)
+            || !parse_integer(std::string_view{argv[6]}, producer_base)) {
             return EXIT_FAILURE;
         }
-        return consume(argv[2], pool_offset, ring_offset, event_offset);
+        return consume(argv[2], pool_offset, ring_offset, event_offset, producer_base);
     }
 
     if (argc != 1) {
