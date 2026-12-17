@@ -79,12 +79,13 @@ template <typename Header>
 [[nodiscard]] std::optional<std::span<std::byte>> resolve_region(
     SharedMemorySegment& segment,
     std::uint64_t offset,
-    std::uint64_t size) noexcept
+    std::uint64_t size,
+    std::uint64_t alignment = kMinimumAlignment) noexcept
 {
     if (size > static_cast<std::uint64_t>(std::numeric_limits<std::size_t>::max())) {
         return std::nullopt;
     }
-    return segment.resolve(offset, size, kMinimumAlignment);
+    return segment.resolve(offset, size, alignment);
 }
 
 [[nodiscard]] bool valid_buffer_pool_header(
@@ -394,7 +395,7 @@ FixedBufferPool FixedBufferPool::create(
         return pool;
     }
 
-    auto region = resolve_region(segment, offset, *region_size);
+    auto region = resolve_region(segment, offset, *region_size, alignment);
     if (!region) {
         error = MemoryError::OutOfBounds;
         return pool;
@@ -465,7 +466,7 @@ FixedBufferPool FixedBufferPool::open(
         error = MemoryError::CorruptMetadata;
         return pool;
     }
-    auto region = resolve_region(segment, offset, header.region_size);
+    auto region = resolve_region(segment, offset, header.region_size, header.payload_alignment);
     if (!region) {
         error = MemoryError::OutOfBounds;
         return pool;
