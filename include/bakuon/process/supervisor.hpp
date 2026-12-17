@@ -2,6 +2,7 @@
 
 #include <bakuon/core/result.hpp>
 #include <bakuon/ipc/local_channel.hpp>
+#include <bakuon/process/restart_policy.hpp>
 
 #include <chrono>
 #include <cstddef>
@@ -21,6 +22,8 @@ enum class WorkerState : std::uint8_t {
     Ready,
     Unhealthy,
     Exited,
+    Backoff,
+    Failed,
     Stopping,
     Stopped
 };
@@ -42,7 +45,7 @@ struct WorkerInfo
 class Supervisor final
 {
 public:
-    Supervisor();
+    explicit Supervisor(RestartPolicyConfig restart_policy = {});
     ~Supervisor();
 
     Supervisor(const Supervisor&) = delete;
@@ -55,6 +58,7 @@ public:
     [[nodiscard]] core::Status stop();
     [[nodiscard]] std::vector<WorkerInfo> workers() const;
     [[nodiscard]] core::Status ping(std::size_t index);
+    [[nodiscard]] core::Status recover_worker(std::string_view worker_id);
 
 private:
     struct WorkerSession;
@@ -83,6 +87,7 @@ private:
     std::shared_ptr<ipc::AsyncTimerService> timer_service_;
     std::shared_ptr<ipc::AsyncSerialExecutor> control_executor_;
     std::thread reconnect_thread_;
+    RestartPolicyConfig restart_policy_config_;
 };
 
 } // namespace bakuon::supervisor
