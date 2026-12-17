@@ -171,6 +171,18 @@ if(BAKUON_BUILD_TESTS)
     target_link_libraries(bakuon_test_exit_on_ping_worker
                           PRIVATE bakuon::ipc bakuon::warnings)
 
+    add_executable(bakuon_test_delayed_ping_worker apps/worker/main.cpp)
+    target_compile_definitions(bakuon_test_delayed_ping_worker
+                               PRIVATE BAKUON_TEST_DELAY_PING_RESPONSE=1)
+    target_link_libraries(bakuon_test_delayed_ping_worker
+                          PRIVATE bakuon::ipc bakuon::warnings)
+
+    add_executable(bakuon_test_bad_replacement_handshake_worker apps/worker/main.cpp)
+    target_compile_definitions(bakuon_test_bad_replacement_handshake_worker
+                               PRIVATE BAKUON_TEST_WRONG_REPLACEMENT_HANDSHAKE=1)
+    target_link_libraries(bakuon_test_bad_replacement_handshake_worker
+                          PRIVATE bakuon::ipc bakuon::warnings)
+
     add_executable(bakuon-control-integration tests/integration/test_control_runtime.cpp)
     target_link_libraries(
         bakuon-control-integration
@@ -181,7 +193,9 @@ if(BAKUON_BUILD_TESTS)
                      bakuon_test_stale_generation_worker
                      bakuon_test_disconnect_worker
                      bakuon_test_wrong_handshake_worker
-                     bakuon_test_exit_on_ping_worker)
+                     bakuon_test_exit_on_ping_worker
+                     bakuon_test_delayed_ping_worker
+                     bakuon_test_bad_replacement_handshake_worker)
     add_test(
         NAME bakuon.control.integration
         COMMAND bakuon-control-integration $<TARGET_FILE:bakuon_worker>
@@ -190,6 +204,8 @@ if(BAKUON_BUILD_TESTS)
                 $<TARGET_FILE:bakuon_test_disconnect_worker>
                 $<TARGET_FILE:bakuon_test_wrong_handshake_worker>
                 $<TARGET_FILE:bakuon_test_exit_on_ping_worker>
+                $<TARGET_FILE:bakuon_test_delayed_ping_worker>
+                $<TARGET_FILE:bakuon_test_bad_replacement_handshake_worker>
     )
     set_tests_properties(bakuon.control.integration PROPERTIES TIMEOUT 30)
 endif()
