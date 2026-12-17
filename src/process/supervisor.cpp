@@ -39,6 +39,8 @@ constexpr std::size_t kIoThreadCount = 1;
     const WorkerIdentity& identity)
 {
     if (!response.has_response()
+        || response.protocol_major() != ipc::kProtocolMajor
+        || response.protocol_minor() != ipc::kProtocolMinor
         || response.runtime_instance_id() != runtime_id
         || response.target_instance_id() != supervisor_process_instance_id
         || !matches_worker_identity(identity, response.worker_id(),
@@ -217,7 +219,6 @@ core::Status Supervisor::start_on_control(std::string_view worker_executable,
         current.info.role = hello.handshake().role();
         current.info.pid = current.process.pid();
         current.info.process_instance_id = current.identity.process_instance_id;
-        transition_worker(current.info, WorkerState::Ready);
         {
             std::lock_guard lock(mutex_);
             workers_.push_back(current.info);
@@ -228,6 +229,10 @@ core::Status Supervisor::start_on_control(std::string_view worker_executable,
 
     {
         std::lock_guard lock(mutex_);
+        for (std::size_t index = 0; index < sessions_.size(); ++index) {
+            transition_worker(sessions_[index]->info, WorkerState::Ready);
+            transition_worker(workers_[index], WorkerState::Ready);
+        }
         running_ = true;
     }
 
@@ -380,6 +385,8 @@ void Supervisor::heartbeat_tick()
                             return;
 
                         const bool valid = result && response.has_heartbeat()
+                            && response.protocol_major() == ipc::kProtocolMajor
+                            && response.protocol_minor() == ipc::kProtocolMinor
                             && response.runtime_instance_id() == runtime_id
                             && response.target_instance_id() == supervisor_process_id
                             && matches_worker_identity(
