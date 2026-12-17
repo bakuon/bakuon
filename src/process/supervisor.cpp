@@ -326,7 +326,7 @@ core::Status Supervisor::start(std::string_view worker_executable,
     }
 
     const auto runtime_id = platform::make_process_instance_id();
-    const auto supervisor_process_id = platform::make_process_instance_id();
+    const auto supervisor_process_id = ipc::make_envelope().source_instance_id();
     invoke_control(control_executor_, [state = state_, runtime_id, supervisor_process_id] {
         std::lock_guard lock(state->mutex);
         state->runtime_id = runtime_id;
