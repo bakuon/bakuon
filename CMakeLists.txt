@@ -126,6 +126,10 @@ if(BAKUON_BUILD_TESTS)
     )
     add_test(NAME bakuon.unit COMMAND bakuon-tests)
 
+    add_executable(bakuon-worker-identity-tests tests/unit/test_worker_identity.cpp)
+    target_link_libraries(bakuon-worker-identity-tests PRIVATE bakuon::warnings)
+    add_test(NAME bakuon.worker_identity COMMAND bakuon-worker-identity-tests)
+
     add_executable(bakuon-async-ipc-tests tests/unit/test_async_framed_channel.cpp)
     target_link_libraries(bakuon-async-ipc-tests PRIVATE bakuon::ipc bakuon::warnings)
     add_test(NAME bakuon.async_ipc COMMAND bakuon-async-ipc-tests)
