@@ -159,7 +159,6 @@ struct Supervisor::WorkerSession final {
     bool reconnect_requested{};
     bool restart_scheduled{};
     bool process_failure_handled{};
-    bool termination_requested{};
 };
 
 struct Supervisor::SharedState final {
@@ -439,7 +438,6 @@ void Supervisor::reconnect_monitor(
                     session->heartbeat_pending = false;
                     session->reconnect_requested = false;
                     session->restart_scheduled = false;
-                    session->termination_requested = false;
                     session->process_failure_handled = false;
                 }
 
@@ -539,6 +537,7 @@ void Supervisor::reconnect_monitor(
             session->process_failure_handled = true;
             session->reconnect_requested = false;
             session->restart_scheduled = false;
+            session->channel.reset();
             session->info.state = WorkerState::Exited;
             session->info.last_exit_code = exit_code;
             worker_it->last_exit_code = exit_code;
@@ -593,17 +592,25 @@ void Supervisor::reconnect_monitor(
             if (process_valid) {
                 const bool alive = session->process.running();
                 if (alive && (reconnect_expired || launch_expired)) {
-                    if (session->channel)
-                        session->channel->close();
+                    std::shared_ptr<ipc::AsyncFramedChannel> channel;
+                    {
+                        std::lock_guard lock(state->mutex);
+                        session->reconnect_requested = false;
+                        channel = session->channel;
+                    }
+                    if (channel)
+                        channel->close();
                     (void)session->process.terminate();
-                    std::lock_guard lock(state->mutex);
-                    session->reconnect_requested = false;
                 } else if (!alive) {
                     int exit_code{};
                     (void)session->process.wait(0, exit_code);
-                    if (session->channel)
-                        session->channel->close();
-                    session->channel.reset();
+                    std::shared_ptr<ipc::AsyncFramedChannel> channel;
+                    {
+                        std::lock_guard lock(state->mutex);
+                        channel = session->channel;
+                    }
+                    if (channel)
+                        channel->close();
                     session->process = platform::Process{};
                     (void)schedule_restart(session, exit_code);
                 }
@@ -707,7 +714,6 @@ void Supervisor::reconnect_monitor(
                             std::chrono::steady_clock::now() + kReconnectWindow;
                         session->restart_scheduled = false;
                         session->reconnect_requested = false;
-                        session->termination_requested = false;
                         session->process_failure_handled = false;
                         session->heartbeat_pending = false;
                         worker_it->generation = next_generation;
