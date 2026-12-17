@@ -532,23 +532,53 @@ core::Status Supervisor::ping(std::size_t index)
     auto completion = std::make_shared<std::promise<core::Status>>();
     auto completed = std::make_shared<std::atomic_bool>(false);
     auto result = completion->get_future();
+    const auto weak_state = std::weak_ptr<SharedState>{state_};
+    const auto weak_executor = std::weak_ptr<ipc::AsyncSerialExecutor>{control_executor_};
     auto status = target->channel->async_request(
         command, kRequestTimeout,
-        [completion, completed, runtime_id = target->runtime_id,
-         supervisor_id = target->supervisor_process_id, worker = target->worker](
-            core::Status request_status, protocol::v1::Envelope response) {
-            if (completed->exchange(true))
-                return;
-            if (!request_status) {
-                completion->set_value(std::move(request_status));
+        [completion, completed, weak_state, weak_executor,
+         runtime_id = target->runtime_id, supervisor_id = target->supervisor_process_id,
+         worker = target->worker](
+            core::Status request_status, protocol::v1::Envelope response) mutable {
+            const auto state = weak_state.lock();
+            const auto executor = weak_executor.lock();
+            if (!state || !executor) {
+                if (!completed->exchange(true)) {
+                    completion->set_value(core::Status::error(
+                        core::ErrorCode::Cancelled, "Supervisor control executor is unavailable"));
+                }
                 return;
             }
-            completion->set_value(validate_response(
-                response, runtime_id, supervisor_id, worker));
+            post_control(executor,
+                [completion, completed, state, runtime_id, supervisor_id, worker,
+                 request_status = std::move(request_status),
+                 response = std::move(response)]() mutable {
+                    if (completed->exchange(true))
+                        return;
+                    core::Status completion_status = core::Status::ok();
+                    {
+                        std::lock_guard lock(state->mutex);
+                        const auto* current = find_worker(state->workers, worker.id,
+                            worker.generation, worker.process_instance_id);
+                        if (!state->running || !current) {
+                            completion_status = core::Status::error(
+                                core::ErrorCode::Cancelled,
+                                "Ping completion belongs to a stopped or replaced Worker");
+                        } else if (!request_status) {
+                            completion_status = std::move(request_status);
+                        } else {
+                            completion_status = validate_response(
+                                response, runtime_id, supervisor_id, worker);
+                        }
+                    }
+                    completion->set_value(std::move(completion_status));
+                });
         });
     if (!status)
         return status;
     if (result.wait_for(kRequestWaitTimeout) != std::future_status::ready) {
+        if (completed->exchange(true))
+            return result.get();
         (void)target->channel->cancel_request(command.message_id());
         return core::Status::error(
             core::ErrorCode::Timeout,
@@ -588,6 +618,8 @@ core::Status Supervisor::stop()
 
     const auto runtime_id = state_->runtime_id;
     const auto supervisor_id = state_->supervisor_process_id;
+    const auto weak_state = std::weak_ptr<SharedState>{state_};
+    const auto weak_executor = std::weak_ptr<ipc::AsyncSerialExecutor>{control_executor_};
     for (const auto& session : snapshot.second) {
         if (!session->process.valid() || !session->process.running()
             || !session->channel || !session->channel->is_open()
@@ -608,16 +640,43 @@ core::Status Supervisor::stop()
         const auto worker = session->info;
         const auto status = session->channel->async_request(
             command, kRequestTimeout,
-            [completion, completed, worker, runtime_id, supervisor_id](
-                core::Status request_status, protocol::v1::Envelope response) {
-                if (completed->exchange(true))
-                    return;
-                if (!request_status) {
-                    completion->set_value(std::move(request_status));
+            [completion, completed, weak_state, weak_executor, worker, runtime_id,
+             supervisor_id](core::Status request_status,
+                            protocol::v1::Envelope response) mutable {
+                const auto state = weak_state.lock();
+                const auto executor = weak_executor.lock();
+                if (!state || !executor) {
+                    if (!completed->exchange(true)) {
+                        completion->set_value(core::Status::error(
+                            core::ErrorCode::Cancelled,
+                            "Supervisor control executor is unavailable"));
+                    }
                     return;
                 }
-                completion->set_value(validate_response(
-                    response, runtime_id, supervisor_id, worker));
+                post_control(executor,
+                    [completion, completed, state, worker, runtime_id, supervisor_id,
+                     request_status = std::move(request_status),
+                     response = std::move(response)]() mutable {
+                        if (completed->exchange(true))
+                            return;
+                        core::Status completion_status = core::Status::ok();
+                        {
+                            std::lock_guard lock(state->mutex);
+                            const auto* current = find_worker(state->workers, worker.id,
+                                worker.generation, worker.process_instance_id);
+                            if (!current) {
+                                completion_status = core::Status::error(
+                                    core::ErrorCode::Cancelled,
+                                    "Shutdown completion belongs to a replaced Worker");
+                            } else if (!request_status) {
+                                completion_status = std::move(request_status);
+                            } else {
+                                completion_status = validate_response(
+                                    response, runtime_id, supervisor_id, worker);
+                            }
+                        }
+                        completion->set_value(std::move(completion_status));
+                    });
             });
         if (!status) {
             if (!completed->exchange(true))
