@@ -95,7 +95,7 @@ target_include_directories(
 target_link_libraries(bakuon_ipc PUBLIC bakuon::protocol bakuon::platform Boost::headers)
 target_link_libraries(bakuon_ipc PRIVATE bakuon::warnings)
 
-add_library(bakuon_supervisor src/process/supervisor.cpp)
+add_library(bakuon_supervisor src/process/supervisor.cpp src/process/restart_policy.cpp)
 add_library(bakuon::supervisor ALIAS bakuon_supervisor)
 target_include_directories(
     bakuon_supervisor
@@ -119,6 +119,10 @@ set_target_properties(bakuon_worker PROPERTIES OUTPUT_NAME worker)
 target_link_libraries(bakuon_worker PRIVATE bakuon::ipc bakuon::warnings)
 
 if(BAKUON_BUILD_TESTS)
+    add_executable(bakuon-restart-policy-tests tests/unit/test_restart_policy.cpp)
+    target_link_libraries(bakuon-restart-policy-tests PRIVATE bakuon::supervisor bakuon::warnings)
+    add_test(NAME bakuon.restart_policy COMMAND bakuon-restart-policy-tests)
+
     add_executable(bakuon-tests tests/unit/test_main.cpp)
     target_link_libraries(
         bakuon-tests
