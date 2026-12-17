@@ -48,3 +48,14 @@ The same-process reconnect slice adds a bounded reconnect window and a Superviso
 The Worker retries the local control connection within the reconnect window and reuses its process-instance identity. A new channel epoch fences callbacks from the previous channel, because the logical Worker identity tuple intentionally remains unchanged across reconnect. Pending requests on the failed channel complete with transport failure and are not replayed.
 
 P0.3b does not monitor process exit, terminate/reap a failed process, increment Generation, launch a replacement, or implement restart-budget admission. Those remain P0.3c-P0.3d.
+
+
+## P0.3c implementation boundary
+
+P0.3c extends the Supervisor lifecycle monitor to observe the owned process handle independently of IPC channel state. A process exit is reaped on the lifecycle thread, the old channel is closed, and the logical Worker is moved through Exited into Backoff or Failed according to its per-Worker rolling restart budget.
+
+A replacement launch reuses the registered local listener and executable specification, increments Generation before accepting the new incarnation, and requires a fresh handshake with the same Runtime Instance ID and WorkerId. The replacement must present a new ProcessInstanceId; the old generation and channel epoch are fenced from the new registration. Process launch, wait, termination, and reaping do not run in Asio completion handlers.
+
+The Supervisor exposes an explicit recover_worker(WorkerId) operation for a Worker in Failed. Manual recovery resets that Worker’s restart-policy window and schedules a new generation immediately; it does not alter other Worker registrations. Intentional Supervisor shutdown stops the lifecycle monitor before process cleanup and does not consume restart budget.
+
+P0.3c validation must cover process termination and replacement, PID/ProcessInstanceId change, Generation increment, restart-budget exhaustion, manual recovery, and clean shutdown while a replacement is active. Fault-injection and stale-generation race coverage is completed in P0.3d.
