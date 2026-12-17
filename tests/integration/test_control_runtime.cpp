@@ -128,6 +128,44 @@ bool wait_until_worker_ready(bakuon::supervisor::Supervisor& runtime,
     return false;
 }
 
+bool wait_until_worker_replaced(bakuon::supervisor::Supervisor& runtime,
+                                const bakuon::supervisor::WorkerInfo& previous,
+                                bool require_ping)
+{
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds{8};
+    while (std::chrono::steady_clock::now() < deadline) {
+        const auto workers = runtime.workers();
+        if (!workers.empty()) {
+            const auto& worker = workers.front();
+            if (worker.id == previous.id
+                && worker.generation == previous.generation + 1U
+                && worker.pid != 0U && worker.pid != previous.pid
+                && !worker.process_instance_id.empty()
+                && worker.process_instance_id != previous.process_instance_id
+                && worker.state == bakuon::supervisor::WorkerState::Ready) {
+                return !require_ping || static_cast<bool>(runtime.ping(0U));
+            }
+            if (worker.state == bakuon::supervisor::WorkerState::Failed)
+                return false;
+        }
+        std::this_thread::sleep_for(std::chrono::milliseconds{20});
+    }
+    return false;
+}
+
+bool wait_until_worker_failed(bakuon::supervisor::Supervisor& runtime)
+{
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds{5};
+    while (std::chrono::steady_clock::now() < deadline) {
+        const auto workers = runtime.workers();
+        if (!workers.empty()
+            && workers.front().state == bakuon::supervisor::WorkerState::Failed)
+            return true;
+        std::this_thread::sleep_for(std::chrono::milliseconds{20});
+    }
+    return false;
+}
+
 bool wait_until_worker_unready(bakuon::supervisor::Supervisor& runtime,
                                std::size_t index)
 {
@@ -145,8 +183,8 @@ bool wait_until_worker_unready(bakuon::supervisor::Supervisor& runtime,
 
 int main(int argc, char** argv)
 {
-    if (argc != 6)
-        return fail("expected normal, heartbeat-fault, stale-response, disconnect and bad-handshake worker paths");
+    if (argc != 7)
+        return fail("expected normal, heartbeat-fault, stale-response, disconnect, bad-handshake and process-exit worker paths");
     if (!test_accept_timeout())
         return fail("accept timeout was not reported");
     if (!test_listener_reaccept())
@@ -196,12 +234,15 @@ int main(int argc, char** argv)
         }
     }
 
-    if (!terminate_worker(workers.front().pid)
-        || !wait_until_worker_unready(runtime, 0U))
-        return fail("worker process exit was not detected by the supervisor");
+    const auto terminated_worker = workers.front();
+    if (!terminate_worker(terminated_worker.pid)
+        || !wait_until_worker_replaced(runtime, terminated_worker, true))
+        return fail("Supervisor did not replace an exited Worker with a new generation");
     workers = runtime.workers();
-    if (workers.front().state != bakuon::supervisor::WorkerState::Unhealthy)
-        return fail("transport disconnect did not mark the Worker unhealthy");
+    if (workers.front().generation != terminated_worker.generation + 1U
+        || workers.front().process_instance_id == terminated_worker.process_instance_id
+        || workers.front().pid == terminated_worker.pid)
+        return fail("process replacement did not change incarnation identity");
 
     constexpr std::size_t shutdown_race_count = 32U;
     std::barrier shutdown_gate{static_cast<std::ptrdiff_t>(shutdown_race_count + 1U)};
@@ -317,6 +358,47 @@ int main(int argc, char** argv)
     if (!status)
         return fail("reconnected Worker did not shut down cleanly");
 
-    std::cout << "Control IPC identity, generation fencing, heartbeat, reconnect and shutdown checks passed\n";
+
+    bakuon::supervisor::RestartPolicyConfig constrained_policy;
+    constrained_policy.initial_backoff = std::chrono::milliseconds{20};
+    constrained_policy.max_backoff = std::chrono::milliseconds{20};
+    constrained_policy.restart_window = std::chrono::seconds{10};
+    constrained_policy.max_restarts = 1U;
+    constrained_policy.jitter_ratio = 0.0;
+    constrained_policy.jitter_seed = 1U;
+    bakuon::supervisor::Supervisor restart_budget_runtime{constrained_policy};
+    status = restart_budget_runtime.start(argv[6], 1U);
+    if (!status)
+        return fail("supervisor failed to launch process-exit fault-injection worker");
+    const auto first_incarnation = restart_budget_runtime.workers().front();
+    status = restart_budget_runtime.ping(0U);
+    if (status)
+        return fail("process-exit worker unexpectedly completed its first Ping");
+    if (!wait_until_worker_replaced(restart_budget_runtime, first_incarnation, false)) {
+        (void)restart_budget_runtime.stop();
+        return fail("Supervisor did not restart the first failed process incarnation");
+    }
+    const auto second_incarnation = restart_budget_runtime.workers().front();
+    status = restart_budget_runtime.ping(0U);
+    if (status)
+        return fail("process-exit worker unexpectedly completed its second Ping");
+    if (!wait_until_worker_failed(restart_budget_runtime)) {
+        (void)restart_budget_runtime.stop();
+        return fail("restart budget exhaustion did not converge to Failed");
+    }
+    status = restart_budget_runtime.recover_worker("worker-0");
+    if (!status) {
+        (void)restart_budget_runtime.stop();
+        return fail("explicit manual recovery from Failed was rejected");
+    }
+    if (!wait_until_worker_replaced(restart_budget_runtime, second_incarnation, false)) {
+        (void)restart_budget_runtime.stop();
+        return fail("manual recovery did not launch a fresh Worker generation");
+    }
+    status = restart_budget_runtime.stop();
+    if (!status)
+        return fail("restart-budget runtime did not shut down cleanly");
+
+    std::cout << "Control IPC identity, generation fencing, process restart, budget exhaustion, manual recovery, heartbeat and reconnect checks passed\n";
     return EXIT_SUCCESS;
 }
