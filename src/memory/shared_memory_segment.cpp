@@ -157,12 +157,18 @@ SharedMemorySegment SharedMemorySegment::open(
 
 SharedMemorySegment::operator bool() const noexcept
 {
-    return mapping_.size() > sizeof(SegmentHeader) && mapping_.data() != nullptr;
+    return header().has_value();
 }
 
 std::optional<SegmentHeader> SharedMemorySegment::header() const noexcept
 {
-    return read_header(mapping_);
+    const auto metadata = read_header(mapping_);
+    if (!metadata
+        || !valid_header(*metadata, mapping_.size())
+        || metadata->layout_version != kSegmentLayoutVersion) {
+        return std::nullopt;
+    }
+    return metadata;
 }
 
 bool SharedMemorySegment::validate_range(

@@ -83,6 +83,7 @@ int main()
         1U));
     CHECK(!segment.validate_range(payload_offset - 1U, 1U, 1U));
     CHECK(!segment.resolve(payload_offset, 1U, 0U).has_value());
+    CHECK(!segment.validate_range(payload_offset + 1U, 1U, 64U));
 
     auto opened_segment = bakuon::memory::SharedMemorySegment::open(
         "bakuon_segment_unit_test",
@@ -105,6 +106,25 @@ int main()
         segment_error);
     CHECK(!duplicate_segment);
     CHECK(segment_error == bakuon::memory::SegmentError::AlreadyExists);
+
+    bakuon::platform::SharedMemoryError raw_error{};
+    auto raw_mapping = bakuon::platform::SharedMemory::open(
+        "bakuon_segment_unit_test",
+        segment_size,
+        raw_error);
+    CHECK(raw_mapping);
+    auto incompatible_header = *segment.header();
+    incompatible_header.layout_version = bakuon::memory::kSegmentLayoutVersion + 1U;
+    std::memcpy(raw_mapping.data(), &incompatible_header, sizeof(incompatible_header));
+    CHECK(!segment.header().has_value());
+    CHECK(!segment.validate_range(payload_offset, sizeof(segment_payload), 1U));
+
+    auto incompatible_segment = bakuon::memory::SharedMemorySegment::open(
+        "bakuon_segment_unit_test",
+        segment_size,
+        segment_error);
+    CHECK(!incompatible_segment);
+    CHECK(segment_error == bakuon::memory::SegmentError::UnsupportedLayoutVersion);
 
     auto e = bakuon::ipc::make_envelope();
     e.mutable_command()->set_kind(bakuon::protocol::v1::Command::PING);
