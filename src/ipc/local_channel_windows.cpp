@@ -198,22 +198,21 @@ public:
 
     [[nodiscard]] core::Status listen(std::string_view endpoint) override
     {
-        const std::string path(endpoint);
-        pending_ = CreateNamedPipeA(path.c_str(), PIPE_ACCESS_DUPLEX | FILE_FLAG_OVERLAPPED,
-            PIPE_TYPE_BYTE | PIPE_READMODE_BYTE | PIPE_WAIT, 1, 65536, 65536, 0, nullptr);
-        if (pending_ == INVALID_HANDLE_VALUE)
-            return core::Status::error(core::ErrorCode::Io, "CreateNamedPipe failed",
-                                       GetLastError());
-        return core::Status::ok();
+        endpoint_ = std::string(endpoint);
+        close_handle(pending_);
+        return create_pending_instance();
     }
 
     [[nodiscard]] core::Status accept(LocalChannelBackend& client,
                                       std::chrono::milliseconds timeout) override
     {
         auto* peer = dynamic_cast<WindowsLocalChannelBackend*>(&client);
-        if (!peer || pending_ == INVALID_HANDLE_VALUE)
+        if (!peer || endpoint_.empty())
             return core::Status::error(core::ErrorCode::InvalidArgument,
                                        "incompatible local channel backend");
+        auto status = create_pending_instance();
+        if (!status)
+            return status;
         EventHandle event;
         if (!event.get())
             return core::Status::error(core::ErrorCode::Io, "CreateEvent failed", GetLastError());
@@ -225,9 +224,12 @@ public:
             if (error != ERROR_IO_PENDING && error != ERROR_PIPE_CONNECTED)
                 return core::Status::error(core::ErrorCode::Io, "ConnectNamedPipe failed", error);
             if (error == ERROR_IO_PENDING) {
-                auto status = wait_overlapped(pending_, operation, timeout);
-                if (!status)
+                status = wait_overlapped(pending_, operation, timeout);
+                if (!status) {
+                    if (status.code == core::ErrorCode::Timeout)
+                        (void)DisconnectNamedPipe(pending_);
                     return status;
+                }
                 DWORD ignored{};
                 if (!GetOverlappedResult(pending_, &operation, &ignored, FALSE))
                     return core::Status::error(core::ErrorCode::Io,
@@ -306,8 +308,24 @@ private:
         }
     }
 
+    [[nodiscard]] core::Status create_pending_instance()
+    {
+        if (pending_ != INVALID_HANDLE_VALUE)
+            return core::Status::ok();
+        pending_ = CreateNamedPipeA(endpoint_.c_str(),
+            PIPE_ACCESS_DUPLEX | FILE_FLAG_OVERLAPPED,
+            PIPE_TYPE_BYTE | PIPE_READMODE_BYTE | PIPE_WAIT,
+            PIPE_UNLIMITED_INSTANCES, 65536, 65536, 0, nullptr);
+        if (pending_ == INVALID_HANDLE_VALUE) {
+            return core::Status::error(core::ErrorCode::Io, "CreateNamedPipe failed",
+                                       GetLastError());
+        }
+        return core::Status::ok();
+    }
+
     HANDLE handle_{INVALID_HANDLE_VALUE};
     HANDLE pending_{INVALID_HANDLE_VALUE};
+    std::string endpoint_;
 };
 
 } // namespace
