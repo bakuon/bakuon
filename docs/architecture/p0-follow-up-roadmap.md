@@ -56,7 +56,7 @@
 
 ## P0.3 — Automatic Reconnect & Restart Policy
 
-**当前状态：** In Progress。P0.3a、P0.3b 已由项目负责人确认全平台 CI 通过并合入 editor；P0.3c 进程监控、替换、Generation 递增和人工恢复已进入实现分支，等待全平台 CI；P0.3d 故障注入与完整验收尚未完成。
+**当前状态：** In Progress。P0.3a、P0.3b 已由项目负责人确认全平台 CI 通过并合入 editor；P0.3c 已由项目负责人确认全平台 CI 通过并合入 editor；P0.3d 正在补齐故障注入与完整验收，必须以四平台实际构建和测试结果完成阶段验收。
 
 **目标：** 在稳定身份和生命周期控制模型上实现有界、可诊断的恢复策略。
 
@@ -88,12 +88,14 @@
 - 进程启动握手有界；启动超时会终止并回收未注册进程。
 - 增加进程退出、替换身份、预算耗尽和人工恢复的集成故障注入。
 
-### P0.3d — Recovery Fault-injection Acceptance（待实施）
+### P0.3d — Recovery Fault-injection Acceptance（实施中）
 
-- 覆盖快速连续崩溃、旧 Generation 迟到回调、进程启动/握手失败、预算窗口过期和人工恢复竞态。
-- 验证 Supervisor stop 与自动重启竞争时不会在关闭后再启动进程。
-- 验证未知结果请求不重放，故障期间其他 Worker 仍可服务。
-- 完成四平台全量 CI 和可重复的恢复压力测试。
+- 已新增可控故障 Worker：Ping 响应延迟，以及仅在替代进程 Generation 上发送错误握手。
+- 集成测试覆盖快速连续崩溃与重启预算耗尽、替代进程握手失败收敛到 Failed、旧 Generation 的在途请求在进程替换后失败且不改变新 Generation 状态。
+- 集成测试覆盖多个并发人工恢复请求只能有一个成功、Supervisor stop 与进程退出竞争、单个 Worker 故障期间其他 Worker 继续 Ping。
+- 未知结果 Ping 不自动重放；替代 Worker 保持 Ready，只有显式的新 Ping 才会触发下一次测试故障。
+- RestartPolicy 单元测试覆盖滚动预算耗尽及窗口过期后的重新准入。
+- 待完成：实际执行本地可用 Linux 构建/CTest、四平台全量 CI、重复恢复压力运行；所有结果必须分别记录，不得以 workflow 已触发代替通过。
 
 ### 后续工作项
 
