@@ -172,9 +172,26 @@ int main(int argc, char** argv)
 
     workers = runtime.workers();
     for (const auto& worker : workers) {
-        if (worker.ready)
-            return fail("worker remained marked ready after shutdown");
+        if (worker.ready || worker.state != bakuon::supervisor::WorkerState::Stopped)
+            return fail("worker lifecycle state did not settle at Stopped");
     }
+
+    const auto previous_generation = workers.front().generation;
+    const auto previous_process_instance = workers.front().process_instance_id;
+    status = runtime.start(argv[1], 1U);
+    if (!status)
+        return fail("supervisor could not start a new Runtime generation");
+    const auto restarted_workers = runtime.workers();
+    if (restarted_workers.size() != 1U
+        || restarted_workers.front().generation <= previous_generation
+        || restarted_workers.front().process_instance_id.empty()
+        || restarted_workers.front().process_instance_id == previous_process_instance) {
+        (void)runtime.stop();
+        return fail("Worker generation did not advance across process relaunch");
+    }
+    status = runtime.stop();
+    if (!status)
+        return fail("supervisor failed to stop after generation monotonicity check");
 
     bakuon::supervisor::Supervisor heartbeat_fault_runtime;
     status = heartbeat_fault_runtime.start(argv[2], 1U);
