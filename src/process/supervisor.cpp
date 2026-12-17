@@ -122,14 +122,14 @@ core::Status Supervisor::start_on_control(std::string_view worker_executable,
     runtime_id_ = platform::make_process_instance_id();
     workers_.clear();
     const std::string executable(worker_executable);
-    if (next_generation_ == 0)
-        return fail_start(core::Status::error(
-            core::ErrorCode::Internal, "worker generation counter is exhausted"));
-
     const auto fail_start = [this](core::Status failure) {
         (void)stop();
         return failure;
     };
+
+    if (next_generation_ == 0)
+        return fail_start(core::Status::error(
+            core::ErrorCode::Internal, "worker generation counter is exhausted"));
 
     for (std::size_t index = 0; index < worker_count; ++index) {
         auto session = std::make_unique<WorkerSession>();
@@ -141,7 +141,7 @@ core::Status Supervisor::start_on_control(std::string_view worker_executable,
         session->info.id = worker_id;
         session->info.endpoint = endpoint;
         session->info.generation = generation;
-        session->info.state = WorkerState::Starting;
+        transition_worker(session->info, WorkerState::Starting);
         status = session->server.listen(endpoint);
         if (!status)
             return fail_start(status);
@@ -209,7 +209,6 @@ core::Status Supervisor::start_on_control(std::string_view worker_executable,
         current.info.role = hello.handshake().role();
         current.info.pid = current.process.pid();
         current.info.process_instance_id = current.identity.process_instance_id;
-        current.info.state = WorkerState::Handshaking;
         transition_worker(current.info, WorkerState::Ready);
         {
             std::lock_guard lock(mutex_);
@@ -319,14 +318,13 @@ void Supervisor::heartbeat_tick()
                 || !session.channel->is_open())
                 continue;
             if (!session.process.running()) {
-                workers_[index].ready = false;
-                session.info.ready = false;
+                transition_worker(session.info, WorkerState::Exited);
+                transition_worker(workers_[index], WorkerState::Exited);
                 continue;
             }
 
             auto request = ipc::make_envelope();
             request.set_runtime_instance_id(runtime_id_);
-            request.set_target_instance_id(session.info.id);
             const auto timestamp = monotonic_time_ns();
             request.mutable_heartbeat()->set_monotonic_time_ns(timestamp);
             session.heartbeat_pending = true;
@@ -439,16 +437,35 @@ core::Status Supervisor::ping(std::size_t index)
     auto result = completion->get_future();
     auto status = channel->async_request(
         command, kRequestTimeout,
-        [completion, completed, runtime_id, supervisor_process_id, identity](
-            core::Status request_status, protocol::v1::Envelope response) {
-            if (completed->exchange(true))
-                return;
-            if (!request_status) {
-                completion->set_value(std::move(request_status));
-                return;
-            }
-            completion->set_value(validate_response(
-                response, runtime_id, supervisor_process_id, identity));
+        [this, index, completion, completed, runtime_id,
+         supervisor_process_id, identity](
+            core::Status request_status, protocol::v1::Envelope response) mutable {
+            control_strand_->post(
+                [this, index, completion, completed, runtime_id,
+                 supervisor_process_id, identity,
+                 request_status = std::move(request_status),
+                 response = std::move(response)]() mutable {
+                    if (completed->exchange(true))
+                        return;
+                    if (!request_status) {
+                        completion->set_value(std::move(request_status));
+                        return;
+                    }
+                    {
+                        std::lock_guard lock(mutex_);
+                        if (index >= sessions_.size() || index >= workers_.size()
+                            || !matches_worker_identity(
+                                sessions_[index]->identity, identity.worker_id,
+                                identity.generation, identity.process_instance_id)) {
+                            completion->set_value(core::Status::error(
+                                core::ErrorCode::ProcessExited,
+                                "worker generation changed before request completion"));
+                            return;
+                        }
+                    }
+                    completion->set_value(validate_response(
+                        response, runtime_id, supervisor_process_id, identity));
+                });
         });
     if (!status)
         return status;
@@ -479,10 +496,9 @@ core::Status Supervisor::stop_on_control()
             return core::Status::ok();
         running_ = false;
         for (std::size_t index = 0; index < sessions_.size(); ++index) {
-            if (index < workers_.size()) {
-                transition_worker(sessions_[index]->info, WorkerState::Stopping);
+            transition_worker(sessions_[index]->info, WorkerState::Stopping);
+            if (index < workers_.size())
                 transition_worker(workers_[index], WorkerState::Stopping);
-            }
         }
         timer_id = std::exchange(heartbeat_timer_id_, 0);
         timers = timer_service_;
