@@ -8,6 +8,93 @@
 #include <string>
 #include <string_view>
 #include <system_error>
+#include <thread>
+
+namespace {
+
+using namespace std::chrono_literals;
+
+constexpr auto kInitialConnectTimeout = 5s;
+constexpr auto kInitialHandshakeTimeout = 5s;
+constexpr auto kReconnectWindow = 10s;
+constexpr auto kReconnectConnectTimeout = 250ms;
+constexpr auto kReconnectHandshakeTimeout = 250ms;
+constexpr auto kReconnectRetryDelay = 50ms;
+
+[[nodiscard]] bakuon::core::Status establish_channel(
+    bakuon::ipc::LocalChannel& channel, std::string_view endpoint,
+    std::string_view runtime_id, std::string_view worker_id,
+    std::uint64_t generation, std::chrono::milliseconds connect_timeout,
+    std::chrono::milliseconds handshake_timeout)
+{
+    auto status = channel.connect(endpoint, connect_timeout);
+    if (!status)
+        return status;
+
+    auto hello = bakuon::ipc::make_envelope();
+    hello.set_runtime_instance_id(std::string(runtime_id));
+    hello.set_worker_id(std::string(worker_id));
+#if defined(BAKUON_TEST_WRONG_HANDSHAKE_GENERATION)
+    hello.set_worker_generation(generation + 1U);
+#else
+    hello.set_worker_generation(generation);
+#endif
+    auto* handshake = hello.mutable_handshake();
+    handshake->set_min_protocol_major(bakuon::ipc::kProtocolMajor);
+    handshake->set_max_protocol_major(bakuon::ipc::kProtocolMajor);
+    handshake->set_min_protocol_minor(bakuon::ipc::kProtocolMinor);
+    handshake->set_max_protocol_minor(bakuon::ipc::kProtocolMinor);
+    handshake->set_runtime_version("0.2.0");
+    handshake->set_role("echo-worker");
+    handshake->add_capabilities("command.ping");
+    handshake->add_capabilities("command.shutdown");
+    handshake->add_capabilities("heartbeat.v1");
+    status = channel.send(hello);
+    if (!status)
+        return status;
+
+#if defined(BAKUON_TEST_WRONG_HANDSHAKE_GENERATION)
+    return bakuon::core::Status::ok();
+#else
+    bakuon::protocol::v1::Envelope acknowledgement;
+    status = channel.receive(acknowledgement, bakuon::ipc::kMaxMessageBytes,
+                             handshake_timeout);
+    if (!status || !acknowledgement.has_handshake()
+        || acknowledgement.protocol_major() != bakuon::ipc::kProtocolMajor
+        || acknowledgement.runtime_instance_id() != runtime_id
+        || acknowledgement.target_instance_id() != hello.source_instance_id()
+        || acknowledgement.worker_id() != worker_id
+        || acknowledgement.worker_generation() != generation
+        || acknowledgement.handshake().role() != "supervisor") {
+        return bakuon::core::Status::error(
+            bakuon::core::ErrorCode::Protocol, "Supervisor handshake acknowledgement is invalid");
+    }
+    return bakuon::core::Status::ok();
+#endif
+}
+
+[[nodiscard]] bakuon::core::Status reconnect_channel(
+    bakuon::ipc::LocalChannel& channel, std::string_view endpoint,
+    std::string_view runtime_id, std::string_view worker_id,
+    std::uint64_t generation)
+{
+    channel = bakuon::ipc::LocalChannel{};
+    const auto deadline = std::chrono::steady_clock::now() + kReconnectWindow;
+    while (std::chrono::steady_clock::now() < deadline) {
+        bakuon::ipc::LocalChannel candidate;
+        const auto status = establish_channel(candidate, endpoint, runtime_id, worker_id,
+            generation, kReconnectConnectTimeout, kReconnectHandshakeTimeout);
+        if (status) {
+            channel = std::move(candidate);
+            return bakuon::core::Status::ok();
+        }
+        std::this_thread::sleep_for(kReconnectRetryDelay);
+    }
+    return bakuon::core::Status::error(
+        bakuon::core::ErrorCode::Timeout, "Worker reconnect window expired");
+}
+
+} // namespace
 
 int main(int argc, char** argv)
 {
@@ -37,57 +124,34 @@ int main(int argc, char** argv)
         return 2;
 
     bakuon::ipc::LocalChannel channel;
-    auto status = channel.connect(endpoint, std::chrono::seconds{5});
+    auto status = establish_channel(channel, endpoint, runtime_id, worker_id, generation,
+                                    kInitialConnectTimeout, kInitialHandshakeTimeout);
     if (!status) {
         std::cerr << status.message << '\n';
         return 3;
     }
 
-    auto hello = bakuon::ipc::make_envelope();
-    hello.set_runtime_instance_id(runtime_id);
-    hello.set_worker_id(worker_id);
-#if defined(BAKUON_TEST_WRONG_HANDSHAKE_GENERATION)
-    hello.set_worker_generation(generation + 1U);
-#else
-    hello.set_worker_generation(generation);
-#endif
-    auto* handshake = hello.mutable_handshake();
-    handshake->set_min_protocol_major(bakuon::ipc::kProtocolMajor);
-    handshake->set_max_protocol_major(bakuon::ipc::kProtocolMajor);
-    handshake->set_min_protocol_minor(bakuon::ipc::kProtocolMinor);
-    handshake->set_max_protocol_minor(bakuon::ipc::kProtocolMinor);
-    handshake->set_runtime_version("0.2.0");
-    handshake->set_role("echo-worker");
-    handshake->add_capabilities("command.ping");
-    handshake->add_capabilities("command.shutdown");
-    handshake->add_capabilities("heartbeat.v1");
-    status = channel.send(hello);
-    if (!status)
-        return 4;
 #if defined(BAKUON_TEST_WRONG_HANDSHAKE_GENERATION)
     return 0;
 #endif
 
-    bakuon::protocol::v1::Envelope acknowledgement;
-    status = channel.receive(acknowledgement, bakuon::ipc::kMaxMessageBytes,
-                             std::chrono::seconds{5});
-    if (!status || !acknowledgement.has_handshake()
-        || acknowledgement.protocol_major() != bakuon::ipc::kProtocolMajor
-        || acknowledgement.runtime_instance_id() != runtime_id
-        || acknowledgement.target_instance_id() != hello.source_instance_id()
-        || acknowledgement.worker_id() != worker_id
-        || acknowledgement.worker_generation() != generation
-        || acknowledgement.handshake().role() != "supervisor") {
-        return 5;
-    }
+#if defined(BAKUON_TEST_DISCONNECT_ON_FIRST_PING)
+    bool disconnected_once{};
+#endif
 
     for (;;) {
         bakuon::protocol::v1::Envelope request;
         status = channel.receive(request);
-        if (!status)
-            return 6;
+        if (!status) {
+            status = reconnect_channel(channel, endpoint, runtime_id, worker_id, generation);
+            if (!status) {
+                std::cerr << status.message << '\n';
+                return 6;
+            }
+            continue;
+        }
         if (request.runtime_instance_id() != runtime_id
-            || request.target_instance_id() != hello.source_instance_id()
+            || request.target_instance_id() != bakuon::ipc::make_envelope().source_instance_id()
             || request.worker_id() != worker_id
             || request.worker_generation() != generation) {
             return 7;
@@ -111,14 +175,30 @@ int main(int argc, char** argv)
                 request.heartbeat().monotonic_time_ns());
             response.mutable_heartbeat()->set_process_state(1);
             status = channel.send(response);
-            if (!status)
-                return 8;
+            if (!status) {
+                status = reconnect_channel(channel, endpoint, runtime_id, worker_id, generation);
+                if (!status)
+                    return 8;
+            }
             continue;
 #endif
         }
 
         if (!request.has_command())
             continue;
+
+        const auto kind = request.command().kind();
+        const bool is_ping = kind == bakuon::protocol::v1::Command::PING
+            || request.command().name() == "ping";
+#if defined(BAKUON_TEST_DISCONNECT_ON_FIRST_PING)
+        if (is_ping && !disconnected_once) {
+            disconnected_once = true;
+            status = reconnect_channel(channel, endpoint, runtime_id, worker_id, generation);
+            if (!status)
+                return 9;
+            continue;
+        }
+#endif
 
         auto response = bakuon::ipc::make_envelope();
         response.set_runtime_instance_id(runtime_id);
@@ -127,9 +207,7 @@ int main(int argc, char** argv)
         response.set_worker_generation(generation);
         response.set_correlation_id(request.message_id());
         auto* body = response.mutable_response();
-        const auto kind = request.command().kind();
-        if (kind == bakuon::protocol::v1::Command::PING
-            || request.command().name() == "ping") {
+        if (is_ping) {
             body->set_message("pong");
         } else if (kind == bakuon::protocol::v1::Command::SHUTDOWN
                    || request.command().name() == "shutdown") {
@@ -142,7 +220,10 @@ int main(int argc, char** argv)
         }
 
         status = channel.send(response);
-        if (!status)
-            return 8;
+        if (!status) {
+            status = reconnect_channel(channel, endpoint, runtime_id, worker_id, generation);
+            if (!status)
+                return 8;
+        }
     }
 }
