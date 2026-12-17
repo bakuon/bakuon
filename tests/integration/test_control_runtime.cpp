@@ -102,9 +102,18 @@ int main(int argc, char** argv)
     auto workers = runtime.workers();
     if (workers.size() != worker_count)
         return fail("supervisor registered an unexpected worker count");
-    for (const auto& worker : workers) {
-        if (!worker.ready || worker.pid == 0 || worker.id.empty())
-            return fail("worker registration state is invalid");
+    for (std::size_t index = 0; index < workers.size(); ++index) {
+        const auto& worker = workers[index];
+        if (!worker.ready || worker.state != bakuon::supervisor::WorkerState::Ready
+            || worker.pid == 0 || worker.id.empty() || worker.generation == 0
+            || worker.process_instance_id.empty())
+            return fail("worker registration identity or lifecycle state is invalid");
+        for (std::size_t other = index + 1U; other < workers.size(); ++other) {
+            if (worker.id == workers[other].id
+                || worker.generation == workers[other].generation
+                || worker.process_instance_id == workers[other].process_instance_id)
+                return fail("worker identity tuple is not unique");
+        }
     }
 
     std::this_thread::sleep_for(std::chrono::milliseconds{1400});
