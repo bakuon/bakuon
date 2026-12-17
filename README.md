@@ -11,7 +11,7 @@ This first repository slice establishes:
 - Overflow-safe offset/length validation.
 - Linux/GCC local build verification.
 
-Not yet implemented: Supervisor/Worker lifecycle, Protobuf control IPC, buffer pools/rings, Resource Registry/Lease recovery, GPU sharing, RHI, Qt frontend and plugin runtime. These remain P0 follow-up slices; they are not represented as completed.
+Supervisor/Worker control IPC, heartbeat, identity fencing and same-process reconnect are implemented. P0.3c process monitoring/replacement and manual recovery are under implementation and pending CI. Not yet implemented: CPU buffer pools/rings, Resource Registry/Lease recovery, GPU sharing, RHI, Qt frontend, plugin runtime and dynamic Worker membership.
 
 ## Requirements
 
@@ -60,7 +60,7 @@ The supervisor starts a separate worker process, performs a Protobuf handshake, 
 - Supervisor starts worker, negotiates protocol major version, sends ping and shuts it down.
 
 ## Explicit limitations
-This is the first synchronous control-plane vertical slice. Heartbeat monitoring, reconnect policy, async multiplexed request dispatch, Windows Job Objects, POSIX process groups, endpoint ACL hardening, worker registry persistence, and full crash supervision remain follow-up tasks. The server currently accepts one worker connection per Supervisor instance. The process-launch API currently supports executable/argv and working directory only.
+The current control plane uses asynchronous multiplexed IPC, heartbeat monitoring, stable Worker identity, same-process channel reconnect and a Supervisor-owned process lifecycle monitor. P0.3c automatic process replacement, restart-budget exhaustion and manual recovery are implemented on a dedicated branch pending cross-platform CI. Dynamic Worker membership, endpoint ACL hardening, registry persistence and full crash/resource recovery remain follow-up work. Each Worker has a dedicated local listener. The process-launch API currently supports executable/argv and working directory only.
 
 ## Presets
 
