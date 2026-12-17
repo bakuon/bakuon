@@ -28,7 +28,6 @@ constexpr auto kRequestTimeout = std::chrono::seconds{2};
 constexpr auto kRequestWaitTimeout = std::chrono::milliseconds{2500};
 constexpr auto kReconnectWindow = std::chrono::seconds{10};
 constexpr auto kReconnectAcceptPoll = std::chrono::milliseconds{5};
-constexpr auto kReconnectHandshakeTimeout = std::chrono::milliseconds{250};
 constexpr auto kRestartHandshakeTimeout = std::chrono::milliseconds{250};
 constexpr auto kRestartPollInterval = std::chrono::milliseconds{10};
 constexpr int kGracefulShutdownMs = 3000;
@@ -86,8 +85,8 @@ void post_control(const std::shared_ptr<ipc::AsyncSerialExecutor>& executor,
         return to == WorkerState::Ready || to == WorkerState::Exited
             || to == WorkerState::Stopping;
     case WorkerState::Exited:
-        return to == WorkerState::Backoff || to == WorkerState::Stopping
-            || to == WorkerState::Stopped;
+        return to == WorkerState::Backoff || to == WorkerState::Failed
+            || to == WorkerState::Stopping || to == WorkerState::Stopped;
     case WorkerState::Backoff:
         return to == WorkerState::Starting || to == WorkerState::Failed
             || to == WorkerState::Stopping;
