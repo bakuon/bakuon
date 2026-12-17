@@ -60,7 +60,7 @@ private:
     boost::asio::io_context io_;
     boost::asio::strand<boost::asio::io_context::executor_type> strand_;
     boost::asio::executor_work_guard<boost::asio::io_context::executor_type> work_;
-    std::jthread thread_;
+    std::thread thread_;
 };
 
 } // namespace bakuon::supervisor::detail
