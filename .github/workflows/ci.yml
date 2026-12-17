@@ -97,5 +97,8 @@ jobs:
       - name: Build
         run: cmake --build build/ci --config Debug --parallel
 
+      - name: Repeat recovery integration test
+        run: ctest --test-dir build/ci -C Debug --output-on-failure -R bakuon.control.integration --repeat until-fail:3
+
       - name: Test
-        run: ctest --test-dir build/ci -C Debug --output-on-failure
+        run: ctest --test-dir build/ci -C Debug --output-on-failure -E bakuon.control.integration
