@@ -237,14 +237,16 @@ core::Status Supervisor::start_on_control(std::string_view worker_executable,
                      read_status = std::move(read_status),
                      message = std::move(message)]() mutable {
                         std::lock_guard lock(mutex_);
-                        if (index >= sessions_.size()
-                            || !matches_worker_identity(
+                        if (index >= sessions_.size() || index >= workers_.size())
+                            return;
+                        if (!matches_worker_identity(
                                 sessions_[index]->identity, identity.worker_id,
-                                identity.generation, identity.process_instance_id))
+                                identity.generation, identity.process_instance_id)
+                            || !matches_worker_identity(
+                                identity, workers_[index].id, workers_[index].generation,
+                                workers_[index].process_instance_id))
                             return;
                         auto& session = *sessions_[index];
-                        if (index >= workers_.size())
-                            return;
                         if (!read_status) {
                             transition_worker(session.info, WorkerState::Unhealthy);
                             transition_worker(workers_[index], WorkerState::Unhealthy);
@@ -360,7 +362,10 @@ void Supervisor::heartbeat_tick()
                         auto& session = *sessions_[index];
                         if (!matches_worker_identity(
                                 session.identity, identity.worker_id,
-                                identity.generation, identity.process_instance_id))
+                                identity.generation, identity.process_instance_id)
+                            || !matches_worker_identity(
+                                identity, workers_[index].id, workers_[index].generation,
+                                workers_[index].process_instance_id))
                             return;
                         session.heartbeat_pending = false;
                         if (!running_)
@@ -456,7 +461,10 @@ core::Status Supervisor::ping(std::size_t index)
                         if (index >= sessions_.size() || index >= workers_.size()
                             || !matches_worker_identity(
                                 sessions_[index]->identity, identity.worker_id,
-                                identity.generation, identity.process_instance_id)) {
+                                identity.generation, identity.process_instance_id)
+                            || !matches_worker_identity(
+                                identity, workers_[index].id, workers_[index].generation,
+                                workers_[index].process_instance_id)) {
                             completion->set_value(core::Status::error(
                                 core::ErrorCode::ProcessExited,
                                 "worker generation changed before request completion"));
