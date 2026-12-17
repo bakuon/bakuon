@@ -2,12 +2,12 @@
 
 #include <bakuon/platform/shared_memory.hpp>
 
-#include <array>
 #include <cstddef>
 #include <cstdint>
 #include <limits>
 #include <optional>
 #include <span>
+#include <string_view>
 #include <type_traits>
 
 namespace bakuon::memory {
@@ -23,7 +23,7 @@ struct alignas(64) SegmentHeader final
     std::uint32_t header_size{};
     std::uint64_t segment_id{};
     std::uint64_t segment_size{};
-    std::array<char, kCreatorProcessInstanceIdCapacity> creator_process_instance_id{};
+    char creator_process_instance_id[kCreatorProcessInstanceIdCapacity]{};
     std::uint32_t creator_process_instance_id_length{};
     std::uint32_t reserved{};
     std::uint64_t creation_time_ns{};
@@ -32,6 +32,7 @@ struct alignas(64) SegmentHeader final
     std::uint64_t queue_metadata_offset{};
 };
 
+static_assert(sizeof(SegmentHeader) == 192U);
 static_assert(sizeof(SegmentHeader) <= std::numeric_limits<std::uint32_t>::max());
 static_assert(alignof(SegmentHeader) == 64U);
 static_assert(std::is_standard_layout_v<SegmentHeader>);
@@ -47,8 +48,6 @@ enum class SegmentError
     InvalidHeader,
     UnsupportedLayoutVersion,
     InvalidCreatorProcessInstanceId,
-    BoundsViolation,
-    InvalidAlignment
 };
 
 class SharedMemorySegment final

@@ -45,7 +45,7 @@ namespace {
         || header.header_size != static_cast<std::uint32_t>(sizeof(SegmentHeader))
         || header.segment_size != static_cast<std::uint64_t>(mapped_size)
         || header.creator_process_instance_id_length == 0U
-        || header.creator_process_instance_id_length > kCreatorProcessInstanceIdCapacity
+        || header.creator_process_instance_id_length > static_cast<std::uint32_t>(kCreatorProcessInstanceIdCapacity)
         || header.reserved != 0U) {
         return false;
     }
@@ -110,7 +110,7 @@ SharedMemorySegment SharedMemorySegment::create(
     std::copy(
         process_instance_id.begin(),
         process_instance_id.end(),
-        header.creator_process_instance_id.begin());
+        header.creator_process_instance_id);
     header.creator_process_instance_id_length =
         static_cast<std::uint32_t>(process_instance_id.size());
     header.creation_time_ns = static_cast<std::uint64_t>(creation_time_ns);
@@ -179,7 +179,8 @@ bool SharedMemorySegment::validate_range(
     return offset >= metadata->header_size
         && offset <= total_size
         && length <= total_size - offset
-        && offset % alignment == 0U;
+        && offset % alignment == 0U
+        && reinterpret_cast<std::uintptr_t>(mapping_.data()) % alignment == 0U;
 }
 
 std::optional<std::span<std::byte>> SharedMemorySegment::resolve(
@@ -233,10 +234,6 @@ const char* to_string(SegmentError error) noexcept
         return "unsupported_layout_version";
     case SegmentError::InvalidCreatorProcessInstanceId:
         return "invalid_creator_process_instance_id";
-    case SegmentError::BoundsViolation:
-        return "bounds_violation";
-    case SegmentError::InvalidAlignment:
-        return "invalid_alignment";
     }
     return "unknown";
 }

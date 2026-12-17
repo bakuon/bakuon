@@ -10,7 +10,7 @@
 | P0.1 | Async IPC Reliability & Stress Testing | Accepted | 补齐异步 IPC 并发、故障注入和生命周期压力验证 |
 | P0.2 | Supervisor Control Strand & Worker Identity | Accepted | 建立串行化生命周期控制和稳定 Worker 身份/代际隔离 |
 | P0.3 | Automatic Reconnect & Restart Policy | Accepted | 实现连接恢复、进程重启、退避和重启预算 |
-| P0.4 | Dynamic Worker Membership | Merged; macOS follow-up open | 支持 Worker 动态加入、Drain、移除和优雅/强制停止 |
+| P0.4 | Dynamic Worker Membership | Accepted | 支持 Worker 动态加入、Drain、移除和优雅/强制停止 |
 | P0.5 | Cross-platform Lifecycle Validation | Accepted | 完成 Windows/Linux/macOS 生命周期验证与平台问题闭环 |
 | P0.6 | CPU Shared Memory & Resource Registry | In Progress | 建设 CPU 数据面、Lease/Owner/Generation 和崩溃回收 |
 
@@ -56,7 +56,7 @@
 
 ## P0.3 — Automatic Reconnect & Restart Policy
 
-**当前状态：** In Progress。P0.3a、P0.3b 已由项目负责人确认全平台 CI 通过并合入 editor；P0.3c 已由项目负责人确认全平台 CI 通过并合入 editor；P0.3d 正在补齐故障注入与完整验收，必须以四平台实际构建和测试结果完成阶段验收。
+**当前状态：** Accepted。P0.3a 至 P0.3d 已由项目负责人确认四平台 CI 通过并合入 editor。
 
 **目标：** 在稳定身份和生命周期控制模型上实现有界、可诊断的恢复策略。
 
@@ -77,7 +77,7 @@
 - 使用 channel epoch 丢弃旧连接的迟到回调；旧连接上的 pending request 以失败结束，不自动重放。
 - 集成测试覆盖同一 Listener 连续接受连接，以及 Worker 首次 Ping 期间断开后恢复 Ready 并保持身份不变。
 
-### P0.3c — Process Monitoring & Replacement（实现中，待 CI）
+### P0.3c — Process Monitoring & Replacement（已验收）
 
 - 生命周期监控线程检查 Worker 进程退出，不依赖 IPC 断开事件作为唯一信号。
 - 进程退出后在生命周期路径完成 wait/reap，关闭旧 Channel 并进入 Exited。
@@ -88,14 +88,14 @@
 - 进程启动握手有界；启动超时会终止并回收未注册进程。
 - 增加进程退出、替换身份、预算耗尽和人工恢复的集成故障注入。
 
-### P0.3d — Recovery Fault-injection Acceptance（实施中）
+### P0.3d — Recovery Fault-injection Acceptance（已验收）
 
 - 已新增可控故障 Worker：Ping 响应延迟，以及仅在替代进程 Generation 上发送错误握手；Supervisor 测试构建提供按 WorkerId 注入替代进程启动失败的路径。
 - 集成测试覆盖快速连续崩溃与重启预算耗尽、替代进程握手失败收敛到 Failed、旧 Generation 的在途请求在进程替换后失败且不改变新 Generation 状态。
 - 集成测试覆盖多个并发人工恢复请求只能有一个成功、Supervisor stop 与进程退出竞争、单个 Worker 故障期间其他 Worker 继续 Ping。
 - 未知结果 Ping 不自动重放；替代 Worker 保持 Ready，只有显式的新 Ping 才会触发下一次测试故障。
 - RestartPolicy 单元测试覆盖滚动预算耗尽及窗口过期后的重新准入。
-- 待完成：实际执行本地可用 Linux 构建/CTest、四平台全量 CI、重复恢复压力运行；所有结果必须分别记录，不得以 workflow 已触发代替通过。
+- 验收：项目负责人确认 Linux GCC、Linux Clang、Windows MSVC、macOS Apple Clang 四平台 CI 全部通过并合入 editor。
 
 ### 后续工作项
 
@@ -112,14 +112,14 @@
 
 ## P0.4 — Dynamic Worker Membership
 
-**当前状态：** 已由项目负责人合并至 editor。P0.4a/P0.4b 已实现；P0.4c 的 macOS 重复集成测试仍有一项失败，作为 P0.5 的首个跨平台回归修复项继续处理。设计边界记录于 [ADR 0010](../adr/0010-dynamic-worker-membership.md)。
+**当前状态：** Accepted。P0.4a/P0.4b/P0.4c 已合入 editor；macOS 重复集成测试回归由 P0.5 修复并通过四平台 CI。设计边界记录于 [ADR 0010](../adr/0010-dynamic-worker-membership.md)。
 
 **目标：** 在 Worker 身份、生命周期和恢复策略稳定后，支持运行期间动态增删 Worker。
 
 实现进度：
 - [x] P0.4a：WorkerSpec、WorkerId 查询/Ping、动态启动、Handshake 校验、失败回滚。
 - [x] P0.4b：Draining、在途 Ping/Heartbeat 计数、拒绝新请求、优雅 Shutdown、超时强制终止、Monitor 回收及 Registry 删除。
-- [x] P0.4c：并发 Add/Remove 与故障注入实现已合入 editor；macOS 重复测试失败尚未闭环，不能视为四平台验收完成。
+- [x] P0.4c：并发 Add/Remove 与故障注入实现已合入 editor；macOS 重复测试回归已由 P0.5 修复并验收。
 
 工作项：
 - 提供 Supervisor 层的 Worker add/remove 操作，例如 add_worker(spec)、remove_worker(id, graceful_timeout)。
@@ -186,7 +186,7 @@ P0.6a 的设计边界记录于 [ADR 0012](../adr/0012-shared-memory-segment-abi.
 - [x] P0.1 Async IPC Reliability & Stress Testing：项目负责人确认 P0.2 合并前的完整 CI 矩阵（Linux GCC/Clang、Windows MSVC、macOS Apple Clang）均通过；macOS 线程兼容性问题已随 P0.2 修复。
 - [x] P0.2 Supervisor Control Strand & Worker Identity（项目负责人确认全平台 CI 通过并合入 editor）
 - [x] P0.3 Automatic Reconnect & Restart Policy（项目负责人确认 P0.3d 四平台 CI 全部通过并合入 editor）
-- [x] P0.4 Dynamic Worker Membership（代码已合入 editor；macOS 重复测试失败由 P0.5 跟踪）
+- [x] P0.4 Dynamic Worker Membership（已合入 editor；macOS 回归由 P0.5 修复并通过四平台 CI）
 - [x] P0.5 Cross-platform Lifecycle Validation（PR #20；四平台 CI run 50072092149 全部成功）
 - [ ] P0.6 CPU Shared Memory & Resource Registry（实施中）
 - [ ] P1 图形与数据面：在 P0 后续路线完成并经评审前不启动。
