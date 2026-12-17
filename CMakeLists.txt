@@ -119,6 +119,8 @@ set_target_properties(bakuon_worker PROPERTIES OUTPUT_NAME worker)
 target_link_libraries(bakuon_worker PRIVATE bakuon::ipc bakuon::warnings)
 
 if(BAKUON_BUILD_TESTS)
+    target_compile_definitions(bakuon_supervisor PRIVATE BAKUON_TEST_FAULT_INJECTION=1)
+
     add_executable(bakuon-restart-policy-tests tests/unit/test_restart_policy.cpp)
     target_link_libraries(bakuon-restart-policy-tests PRIVATE bakuon::supervisor bakuon::warnings)
     add_test(NAME bakuon.restart_policy COMMAND bakuon-restart-policy-tests)
