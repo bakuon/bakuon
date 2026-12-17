@@ -621,6 +621,8 @@ void Supervisor::reconnect_monitor(
                 std::lock_guard lock(state->mutex);
                 if (!state->running)
                     return;
+                if (session->registration_in_progress)
+                    continue;
                 const auto now = std::chrono::steady_clock::now();
                 reconnect_expired = session->reconnect_requested
                     && now >= session->reconnect_deadline;
