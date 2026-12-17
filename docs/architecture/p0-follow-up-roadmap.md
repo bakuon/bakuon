@@ -90,7 +90,7 @@
 
 ### P0.3d — Recovery Fault-injection Acceptance（实施中）
 
-- 已新增可控故障 Worker：Ping 响应延迟，以及仅在替代进程 Generation 上发送错误握手。
+- 已新增可控故障 Worker：Ping 响应延迟，以及仅在替代进程 Generation 上发送错误握手；Supervisor 测试构建提供按 WorkerId 注入替代进程启动失败的路径。
 - 集成测试覆盖快速连续崩溃与重启预算耗尽、替代进程握手失败收敛到 Failed、旧 Generation 的在途请求在进程替换后失败且不改变新 Generation 状态。
 - 集成测试覆盖多个并发人工恢复请求只能有一个成功、Supervisor stop 与进程退出竞争、单个 Worker 故障期间其他 Worker 继续 Ping。
 - 未知结果 Ping 不自动重放；替代 Worker 保持 Ready，只有显式的新 Ping 才会触发下一次测试故障。
