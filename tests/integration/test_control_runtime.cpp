@@ -266,9 +266,11 @@ int main(int argc, char** argv)
 
     const bakuon::supervisor::WorkerSpec bad_add_spec{
         "worker-bad-add", argv[5], {}, {}};
-    status = runtime.add_worker(bad_add_spec);
-    if (status || runtime.worker("worker-bad-add"))
-        return fail("failed dynamic Worker handshake left a published registration");
+    for (std::size_t attempt = 0; attempt < 3U; ++attempt) {
+        status = runtime.add_worker(bad_add_spec);
+        if (status || runtime.worker("worker-bad-add"))
+            return fail("failed dynamic Worker handshake left a published registration");
+    }
     const bakuon::supervisor::WorkerSpec retry_add_spec{
         "worker-bad-add", argv[1], {}, {}};
     status = runtime.add_worker(retry_add_spec);
