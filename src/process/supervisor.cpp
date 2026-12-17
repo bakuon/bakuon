@@ -148,6 +148,7 @@ struct Supervisor::WorkerSession final {
     ipc::LocalChannel server;
     std::shared_ptr<ipc::AsyncFramedChannel> channel;
     WorkerInfo info;
+    std::string previous_process_instance_id;
     platform::ProcessSpec process_spec;
     RestartPolicyConfig restart_policy_config;
     std::optional<RestartPolicy> restart_policy;
