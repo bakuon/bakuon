@@ -8,6 +8,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <memory>
+#include <optional>
 #include <mutex>
 #include <string>
 #include <string_view>
@@ -15,6 +16,14 @@
 #include <vector>
 
 namespace bakuon::supervisor {
+
+struct WorkerSpec final
+{
+    std::string id;
+    std::string executable;
+    std::vector<std::string> arguments;
+    std::string workspace;
+};
 
 enum class WorkerState : std::uint8_t {
     Starting,
@@ -57,8 +66,11 @@ public:
     [[nodiscard]] core::Status start(std::string_view worker_executable,
                                      std::size_t worker_count = 1);
     [[nodiscard]] core::Status stop();
+    [[nodiscard]] core::Status add_worker(const WorkerSpec& spec);
     [[nodiscard]] std::vector<WorkerInfo> workers() const;
+    [[nodiscard]] std::optional<WorkerInfo> worker(std::string_view worker_id) const;
     [[nodiscard]] core::Status ping(std::size_t index);
+    [[nodiscard]] core::Status ping(std::string_view worker_id);
     [[nodiscard]] core::Status recover_worker(std::string_view worker_id);
 
 private:
