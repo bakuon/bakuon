@@ -9,8 +9,8 @@
 |---|---|---|---|
 | P0.1 | Async IPC Reliability & Stress Testing | Accepted | 补齐异步 IPC 并发、故障注入和生命周期压力验证 |
 | P0.2 | Supervisor Control Strand & Worker Identity | Accepted | 建立串行化生命周期控制和稳定 Worker 身份/代际隔离 |
-| P0.3 | Automatic Reconnect & Restart Policy | In Progress | 实现连接恢复、进程重启、退避和重启预算 |
-| P0.4 | Dynamic Worker Membership | Planned | 支持 Worker 动态加入、Drain、移除和优雅/强制停止 |
+| P0.3 | Automatic Reconnect & Restart Policy | Accepted | 实现连接恢复、进程重启、退避和重启预算 |
+| P0.4 | Dynamic Worker Membership | In Progress | 支持 Worker 动态加入、Drain、移除和优雅/强制停止 |
 | P0.5 | Cross-platform Lifecycle Validation | Planned | 完成 Windows/Linux/macOS 生命周期验证与平台问题闭环 |
 | P0.6 | CPU Shared Memory & Resource Registry | Planned | 建设 CPU 数据面、Lease/Owner/Generation 和崩溃回收 |
 
@@ -112,6 +112,8 @@
 
 ## P0.4 — Dynamic Worker Membership
 
+**当前状态：** In Progress。P0.4 设计边界记录于 [ADR 0010](../adr/0010-dynamic-worker-membership.md)。按 P0.4a（ID-based membership 与动态添加）、P0.4b（Drain/移除）、P0.4c（并发与故障验收）分片实施。
+
 **目标：** 在 Worker 身份、生命周期和恢复策略稳定后，支持运行期间动态增删 Worker。
 
 工作项：
@@ -172,8 +174,8 @@
 - [x] P0 Async IPC 基础能力：用户已确认该基础里程碑通过。
 - [x] P0.1 Async IPC Reliability & Stress Testing：项目负责人确认 P0.2 合并前的完整 CI 矩阵（Linux GCC/Clang、Windows MSVC、macOS Apple Clang）均通过；macOS 线程兼容性问题已随 P0.2 修复。
 - [x] P0.2 Supervisor Control Strand & Worker Identity（项目负责人确认全平台 CI 通过并合入 editor）
-- [ ] P0.3 Automatic Reconnect & Restart Policy（P0.3a/P0.3b 已验收；P0.3c 实现中待 CI；P0.3d 未完成）
-- [ ] P0.4 Dynamic Worker Membership
+- [x] P0.3 Automatic Reconnect & Restart Policy（项目负责人确认 P0.3d 四平台 CI 全部通过并合入 editor）
+- [ ] P0.4 Dynamic Worker Membership（实施中）
 - [ ] P0.5 Cross-platform Lifecycle Validation
 - [ ] P0.6 CPU Shared Memory & Resource Registry
 - [ ] P1 图形与数据面：在 P0 后续路线完成并经评审前不启动。
