@@ -233,9 +233,14 @@ int main(int argc, char** argv)
             body->set_message("pong");
         } else if (kind == bakuon::protocol::v1::Command::SHUTDOWN
                    || request.command().name() == "shutdown") {
+#if defined(BAKUON_TEST_IGNORE_SHUTDOWN)
+            body->set_code(bakuon::protocol::v1::Response::UNSUPPORTED);
+            body->set_message("shutdown intentionally ignored");
+#else
             body->set_message("bye");
             status = channel.send(response);
             return status ? 0 : 8;
+#endif
         } else {
             body->set_code(bakuon::protocol::v1::Response::UNSUPPORTED);
             body->set_message("unsupported command");

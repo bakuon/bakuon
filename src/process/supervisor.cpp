@@ -1083,7 +1083,12 @@ core::Status Supervisor::add_worker(const WorkerSpec& spec)
                 || (value >= '0' && value <= '9')
                 || value == '-' || value == '_';
         });
-    if (!valid_id || spec.executable.empty())
+    const auto has_reserved_argument = std::any_of(
+        spec.arguments.begin(), spec.arguments.end(), [](const std::string& argument) {
+            return argument == "--endpoint" || argument == "--runtime-id"
+                || argument == "--worker-id" || argument == "--generation";
+        });
+    if (!valid_id || spec.executable.empty() || has_reserved_argument)
         return core::Status::error(core::ErrorCode::InvalidArgument,
                                    "Worker ID or executable is invalid");
     if (!control_executor_ || !timer_service_)

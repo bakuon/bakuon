@@ -203,8 +203,8 @@ bool wait_until_worker_unready(bakuon::supervisor::Supervisor& runtime,
 
 int main(int argc, char** argv)
 {
-    if (argc != 9)
-        return fail("expected normal, heartbeat-fault, stale-response, disconnect, bad-handshake, process-exit, delayed-ping and bad-replacement-handshake worker paths");
+    if (argc != 10)
+        return fail("expected normal, heartbeat-fault, stale-response, disconnect, bad-handshake, process-exit, delayed-ping, bad-replacement-handshake and ignore-shutdown worker paths");
     if (!test_accept_timeout())
         return fail("accept timeout was not reported");
     if (!test_listener_reaccept())
@@ -255,6 +255,64 @@ int main(int argc, char** argv)
     workers = runtime.workers();
     if (workers.size() != worker_count + 1U)
         return fail("dynamic Worker addition changed existing membership unexpectedly");
+
+    const bakuon::supervisor::WorkerSpec bad_add_spec{
+        "worker-bad-add", argv[5], {}, {}};
+    status = runtime.add_worker(bad_add_spec);
+    if (status || runtime.worker("worker-bad-add"))
+        return fail("failed dynamic Worker handshake left a published registration");
+    const bakuon::supervisor::WorkerSpec retry_add_spec{
+        "worker-bad-add", argv[1], {}, {}};
+    status = runtime.add_worker(retry_add_spec);
+    if (!status || !runtime.ping("worker-bad-add"))
+        return fail("failed dynamic Worker addition did not roll back its ID reservation");
+    status = runtime.remove_worker("worker-bad-add", std::chrono::seconds{2});
+    if (!status || runtime.worker("worker-bad-add"))
+        return fail("graceful removal of a dynamically added Worker failed");
+
+    const bakuon::supervisor::WorkerSpec drain_spec{
+        "worker-drain", argv[7], {}, {}};
+    status = runtime.add_worker(drain_spec);
+    if (!status)
+        return fail("could not add delayed Worker for Drain testing");
+    auto accepted_ping = std::async(std::launch::async, [&runtime] {
+        return runtime.ping("worker-drain");
+    });
+    std::this_thread::sleep_for(std::chrono::milliseconds{50});
+    auto drain_result = std::async(std::launch::async, [&runtime] {
+        return runtime.remove_worker("worker-drain", std::chrono::seconds{3});
+    });
+    const auto drain_deadline = std::chrono::steady_clock::now() + std::chrono::seconds{1};
+    bool observed_draining{};
+    while (std::chrono::steady_clock::now() < drain_deadline) {
+        const auto snapshot = runtime.worker("worker-drain");
+        if (snapshot && snapshot->state == bakuon::supervisor::WorkerState::Draining) {
+            observed_draining = true;
+            break;
+        }
+        std::this_thread::sleep_for(std::chrono::milliseconds{5});
+    }
+    if (!observed_draining || runtime.ping("worker-drain"))
+        return fail("Draining Worker continued accepting new requests");
+    if (accepted_ping.wait_for(std::chrono::seconds{2}) != std::future_status::ready
+        || !accepted_ping.get())
+        return fail("request accepted before Drain did not complete");
+    if (drain_result.wait_for(std::chrono::seconds{4}) != std::future_status::ready
+        || !drain_result.get() || runtime.worker("worker-drain"))
+        return fail("graceful Drain did not remove the Worker after accepted requests completed");
+    if (!runtime.remove_worker("worker-drain"))
+        return fail("repeated removal of an already removed Worker was not idempotent");
+    if (!runtime.ping("worker-1"))
+        return fail("removing one Worker disrupted an unrelated Worker");
+
+    const bakuon::supervisor::WorkerSpec force_spec{
+        "worker-force", argv[9], {}, {}};
+    status = runtime.add_worker(force_spec);
+    if (!status)
+        return fail("could not add Worker for forced-removal testing");
+    status = runtime.remove_worker("worker-force", std::chrono::milliseconds{100});
+    if (!status || runtime.worker("worker-force"))
+        return fail("Worker did not converge after graceful shutdown rejection and forced termination");
 
     std::vector<std::future<bakuon::core::Status>> ping_results;
     ping_results.reserve(worker_count);
