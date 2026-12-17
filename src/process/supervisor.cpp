@@ -1080,6 +1080,47 @@ core::Status Supervisor::ping(std::size_t index)
     return result.get();
 }
 
+core::Status Supervisor::recover_worker(std::string_view worker_id)
+{
+    if (worker_id.empty() || !control_executor_)
+        return core::Status::error(core::ErrorCode::InvalidArgument,
+                                   "Worker ID or Supervisor control executor is invalid");
+
+    return invoke_control(control_executor_, [state = state_, worker_id] {
+        std::lock_guard lock(state->mutex);
+        if (!state->running)
+            return core::Status::error(core::ErrorCode::Cancelled,
+                                       "Supervisor is not running");
+
+        const auto worker_it = std::find_if(
+            state->workers.begin(), state->workers.end(),
+            [worker_id](const WorkerInfo& worker) { return worker.id == worker_id; });
+        const auto session_it = std::find_if(
+            state->sessions.begin(), state->sessions.end(),
+            [worker_id](const auto& session) { return session->info.id == worker_id; });
+        if (worker_it == state->workers.end() || session_it == state->sessions.end())
+            return core::Status::error(core::ErrorCode::NotFound,
+                                       "Worker registration was not found");
+        if (worker_it->state != WorkerState::Failed)
+            return core::Status::error(core::ErrorCode::InvalidArgument,
+                                       "manual recovery is only valid for Failed Workers");
+        if ((*session_it)->process.valid())
+            return core::Status::error(core::ErrorCode::Busy,
+                                       "Failed Worker process has not been reaped");
+
+        auto policy = RestartPolicy::create((*session_it)->restart_policy_config);
+        if (!policy)
+            return core::Status::error(core::ErrorCode::InvalidArgument,
+                                       "Worker restart policy configuration is invalid");
+        (*session_it)->restart_policy = std::move(*policy);
+        (*session_it)->restart_scheduled = true;
+        (*session_it)->next_restart_time = RestartPolicy::Clock::now();
+        (*session_it)->process_failure_handled = true;
+        (void)transition(*worker_it, WorkerState::Backoff);
+        return core::Status::ok();
+    });
+}
+
 core::Status Supervisor::stop()
 {
     std::lock_guard lifecycle_lock(lifecycle_mutex_);
