@@ -111,18 +111,16 @@ bool wait_until_worker_ready(bakuon::supervisor::Supervisor& runtime,
                              const bakuon::supervisor::WorkerInfo& identity)
 {
     const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds{8};
-    bool observed_disconnect{};
     while (std::chrono::steady_clock::now() < deadline) {
         const auto workers = runtime.workers();
         if (!workers.empty()) {
             const auto& worker = workers.front();
-            observed_disconnect = observed_disconnect
-                || worker.state != bakuon::supervisor::WorkerState::Ready;
-            if (observed_disconnect && worker.state == bakuon::supervisor::WorkerState::Ready
-                && worker.id == identity.id
+            const bool identity_matches = worker.id == identity.id
                 && worker.generation == identity.generation
                 && worker.process_instance_id == identity.process_instance_id
-                && worker.pid == identity.pid)
+                && worker.pid == identity.pid;
+            if (identity_matches && worker.state == bakuon::supervisor::WorkerState::Ready
+                && runtime.ping(0U))
                 return true;
         }
         std::this_thread::sleep_for(std::chrono::milliseconds{20});
