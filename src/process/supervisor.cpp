@@ -82,11 +82,13 @@ void post_control(const std::shared_ptr<ipc::AsyncSerialExecutor>& executor,
         return to == WorkerState::Ready || to == WorkerState::Unhealthy
             || to == WorkerState::Exited || to == WorkerState::Stopping;
     case WorkerState::Ready:
-        return to == WorkerState::Unhealthy || to == WorkerState::Exited
-            || to == WorkerState::Stopping;
+        return to == WorkerState::Unhealthy || to == WorkerState::Draining
+            || to == WorkerState::Exited || to == WorkerState::Stopping;
+    case WorkerState::Draining:
+        return to == WorkerState::Exited || to == WorkerState::Stopping;
     case WorkerState::Unhealthy:
-        return to == WorkerState::Ready || to == WorkerState::Exited
-            || to == WorkerState::Stopping;
+        return to == WorkerState::Ready || to == WorkerState::Draining
+            || to == WorkerState::Exited || to == WorkerState::Stopping;
     case WorkerState::Exited:
         return to == WorkerState::Backoff || to == WorkerState::Failed
             || to == WorkerState::Stopping || to == WorkerState::Stopped;
@@ -166,6 +168,8 @@ struct Supervisor::WorkerSession final {
     bool termination_requested{};
     bool restart_backoff_reset{};
     bool registration_in_progress{};
+    std::size_t in_flight_requests{};
+    bool intentional_removal{};
 };
 
 struct Supervisor::SharedState final {
@@ -513,7 +517,8 @@ void Supervisor::reconnect_monitor(
 
                 {
                     std::lock_guard lock(state->mutex);
-                    if (!state->running || session->channel_epoch != channel_epoch) {
+                    if (!state->running || session->intentional_removal
+                        || session->channel_epoch != channel_epoch) {
                         channel->close();
                         return core::Status::error(
                             core::ErrorCode::Cancelled,
@@ -564,6 +569,19 @@ void Supervisor::reconnect_monitor(
             session->info.last_exit_code = exit_code;
             worker_it->last_exit_code = exit_code;
             (void)transition(*worker_it, WorkerState::Exited);
+            if (session->intentional_removal) {
+                (void)transition(*worker_it, WorkerState::Stopping);
+                (void)transition(*worker_it, WorkerState::Stopped);
+                session->info.state = WorkerState::Stopped;
+                session->info.ready = false;
+                std::erase_if(state->sessions, [&session](const auto& candidate) {
+                    return candidate == session;
+                });
+                std::erase_if(state->workers, [&session](const WorkerInfo& worker) {
+                    return worker.id == session->info.id;
+                });
+                return core::Status::ok();
+            }
             if (!session->restart_policy) {
                 (void)transition(*worker_it, WorkerState::Failed);
                 return core::Status::error(core::ErrorCode::Internal,
@@ -668,8 +686,8 @@ void Supervisor::reconnect_monitor(
             std::uint64_t next_generation{};
             {
                 std::lock_guard lock(state->mutex);
-                can_launch = state->running && !session->process.valid()
-                    && session->restart_scheduled
+                can_launch = state->running && !session->intentional_removal
+                    && !session->process.valid() && session->restart_scheduled
                     && std::chrono::steady_clock::now() >= session->next_restart_time;
                 if (can_launch) {
                     if (session->info.generation
@@ -804,7 +822,8 @@ void Supervisor::reconnect_monitor(
             bool replacement_process{};
             {
                 std::lock_guard lock(state->mutex);
-                needs_accept = state->running && session->process.valid()
+                needs_accept = state->running && !session->intentional_removal
+                    && session->process.valid()
                     && (!session->info.process_instance_id.empty()
                         ? (session->reconnect_requested
                            && (!session->channel || !session->channel->is_open()))
@@ -1285,6 +1304,158 @@ core::Status Supervisor::add_worker(const WorkerSpec& spec)
     return core::Status::ok();
 }
 
+
+core::Status Supervisor::remove_worker(std::string_view worker_id,
+                                       std::chrono::milliseconds graceful_timeout)
+{
+    std::unique_lock lifecycle_lock(lifecycle_mutex_);
+    if (worker_id.empty() || graceful_timeout.count() < 0)
+        return core::Status::error(core::ErrorCode::InvalidArgument,
+                                   "Worker ID or graceful timeout is invalid");
+    if (!control_executor_)
+        return core::Status::error(core::ErrorCode::Cancelled,
+                                   "Supervisor is not running");
+
+    const auto removal_target = invoke_control(control_executor_,
+        [state = state_, worker_id = std::string(worker_id)] {
+            std::lock_guard lock(state->mutex);
+            if (!state->running)
+                return std::pair{
+                    core::Status::error(core::ErrorCode::Cancelled,
+                                        "Worker removal requires a running Supervisor"),
+                    std::shared_ptr<WorkerSession>{}};
+            const auto worker_it = std::find_if(state->workers.begin(), state->workers.end(),
+                [&worker_id](const WorkerInfo& item) { return item.id == worker_id; });
+            if (worker_it == state->workers.end()) {
+                if (state->used_worker_ids.contains(worker_id))
+                    return std::pair{core::Status::ok(), std::shared_ptr<WorkerSession>{}};
+                return std::pair{
+                    core::Status::error(core::ErrorCode::NotFound,
+                                        "Worker registration was not found"),
+                    std::shared_ptr<WorkerSession>{}};
+            }
+            if (worker_it->state != WorkerState::Ready
+                && worker_it->state != WorkerState::Unhealthy) {
+                return std::pair{
+                    core::Status::error(core::ErrorCode::InvalidArgument,
+                                        "only a live Ready or Unhealthy Worker can be drained"),
+                    std::shared_ptr<WorkerSession>{}};
+            }
+            const auto session_it = std::find_if(state->sessions.begin(), state->sessions.end(),
+                [&worker_id](const auto& item) { return item->info.id == worker_id; });
+            if (session_it == state->sessions.end())
+                return std::pair{
+                    core::Status::error(core::ErrorCode::NotFound,
+                                        "Worker process session was not found"),
+                    std::shared_ptr<WorkerSession>{}};
+
+            const auto session = *session_it;
+            session->intentional_removal = true;
+            session->restart_scheduled = false;
+            session->reconnect_requested = false;
+            (void)transition(*worker_it, WorkerState::Draining);
+            return std::pair{core::Status::ok(), session};
+        });
+    if (!removal_target.first)
+        return removal_target.first;
+    const auto session = removal_target.second;
+    if (!session)
+        return core::Status::ok();
+
+    const auto deadline = std::chrono::steady_clock::now() + graceful_timeout;
+    const auto is_removed = [this, &session] {
+        std::lock_guard lock(state_->mutex);
+        return std::ranges::none_of(state_->sessions,
+            [&session](const auto& candidate) { return candidate == session; });
+    };
+
+    bool drained{};
+    while (std::chrono::steady_clock::now() < deadline) {
+        drained = invoke_control(control_executor_, [state = state_, session] {
+            std::lock_guard lock(state->mutex);
+            return state->running && session->in_flight_requests == 0
+                && !session->heartbeat_pending;
+        });
+        if (drained)
+            break;
+        std::this_thread::sleep_for(std::chrono::milliseconds{5});
+    }
+
+    bool graceful_shutdown{};
+    std::shared_ptr<ipc::AsyncFramedChannel> channel;
+    WorkerInfo identity;
+    std::string runtime_id;
+    std::string supervisor_id;
+    {
+        std::lock_guard lock(state_->mutex);
+        channel = session->channel;
+        identity = session->info;
+        runtime_id = state_->runtime_id;
+        supervisor_id = state_->supervisor_process_id;
+    }
+
+    if (drained && channel && channel->is_open()
+        && std::chrono::steady_clock::now() < deadline) {
+        auto command = ipc::make_envelope();
+        command.set_runtime_instance_id(runtime_id);
+        command.set_target_instance_id(identity.process_instance_id);
+        command.set_worker_id(identity.id);
+        command.set_worker_generation(identity.generation);
+        command.mutable_command()->set_kind(protocol::v1::Command::SHUTDOWN);
+        command.mutable_command()->set_name("shutdown");
+
+        auto completion = std::make_shared<std::promise<core::Status>>();
+        auto completed = std::make_shared<std::atomic_bool>(false);
+        auto result = completion->get_future();
+        const auto remaining = std::chrono::duration_cast<std::chrono::milliseconds>(
+            deadline - std::chrono::steady_clock::now());
+        const auto request_timeout = std::max(std::chrono::milliseconds{1}, remaining);
+        const auto send_status = channel->async_request(
+            command, request_timeout,
+            [completion, completed, identity, runtime_id, supervisor_id](
+                core::Status request_status, protocol::v1::Envelope response) mutable {
+                if (completed->exchange(true))
+                    return;
+                auto status = request_status;
+                if (status)
+                    status = validate_response(response, runtime_id, supervisor_id, identity);
+                completion->set_value(std::move(status));
+            });
+        if (!send_status && !completed->exchange(true))
+            completion->set_value(send_status);
+        if (result.wait_for(request_timeout) == std::future_status::ready)
+            graceful_shutdown = static_cast<bool>(result.get());
+    }
+
+    if (graceful_shutdown) {
+        while (std::chrono::steady_clock::now() < deadline && !is_removed())
+            std::this_thread::sleep_for(std::chrono::milliseconds{5});
+        if (is_removed())
+            return core::Status::ok();
+    }
+
+    (void)invoke_control(control_executor_, [state = state_, session] {
+        std::lock_guard lock(state->mutex);
+        if (!state->running)
+            return;
+        session->termination_requested = true;
+        session->reconnect_requested = false;
+        const auto worker_it = std::find_if(state->workers.begin(), state->workers.end(),
+            [&session](const WorkerInfo& item) { return item.id == session->info.id; });
+        if (worker_it != state->workers.end())
+            (void)transition(*worker_it, WorkerState::Stopping);
+    });
+
+    const auto forced_deadline = std::chrono::steady_clock::now()
+        + std::chrono::milliseconds{kForcedShutdownMs + 500};
+    while (std::chrono::steady_clock::now() < forced_deadline && !is_removed())
+        std::this_thread::sleep_for(std::chrono::milliseconds{5});
+    if (is_removed())
+        return core::Status::ok();
+    return core::Status::error(core::ErrorCode::Timeout,
+                               "Worker did not exit and reap within the forced shutdown window");
+}
+
 std::vector<WorkerInfo> Supervisor::workers() const
 {
     std::lock_guard lock(state_->mutex);
@@ -1316,6 +1487,7 @@ core::Status Supervisor::ping(std::size_t index)
 core::Status Supervisor::ping(std::string_view worker_id)
 {
     struct RequestTarget final {
+        std::shared_ptr<WorkerSession> session;
         std::shared_ptr<ipc::AsyncFramedChannel> channel;
         std::string runtime_id;
         std::string supervisor_process_id;
@@ -1337,7 +1509,8 @@ core::Status Supervisor::ping(std::string_view worker_id)
         if (session_it == state_->sessions.end() || !(*session_it)->channel
             || !(*session_it)->channel->is_open())
             return std::nullopt;
-        return RequestTarget{(*session_it)->channel, state_->runtime_id,
+        ++(*session_it)->in_flight_requests;
+        return RequestTarget{*session_it, (*session_it)->channel, state_->runtime_id,
                              state_->supervisor_process_id, *worker_it};
     }();
     if (!target)
@@ -1353,16 +1526,22 @@ core::Status Supervisor::ping(std::string_view worker_id)
 
     auto completion = std::make_shared<std::promise<core::Status>>();
     auto completed = std::make_shared<std::atomic_bool>(false);
+    auto request_released = std::make_shared<std::atomic_bool>(false);
     auto result = completion->get_future();
     const auto weak_state = std::weak_ptr<SharedState>{state_};
     const auto weak_executor = std::weak_ptr<ipc::AsyncSerialExecutor>{control_executor_};
     auto status = target->channel->async_request(
         command, kRequestTimeout,
-        [completion, completed, weak_state, weak_executor,
-         runtime_id = target->runtime_id, supervisor_id = target->supervisor_process_id,
-         worker = target->worker](
+        [completion, completed, request_released, weak_state, weak_executor,
+         session = target->session, runtime_id = target->runtime_id,
+         supervisor_id = target->supervisor_process_id, worker = target->worker](
             core::Status request_status, protocol::v1::Envelope response) mutable {
             const auto state = weak_state.lock();
+            if (state && !request_released->exchange(true)) {
+                std::lock_guard lock(state->mutex);
+                if (session->in_flight_requests > 0U)
+                    --session->in_flight_requests;
+            }
             const auto executor = weak_executor.lock();
             if (!state || !executor) {
                 if (!completed->exchange(true)) {
@@ -1396,8 +1575,14 @@ core::Status Supervisor::ping(std::string_view worker_id)
                     completion->set_value(std::move(completion_status));
                 });
         });
-    if (!status)
+    if (!status) {
+        if (!request_released->exchange(true)) {
+            std::lock_guard lock(state_->mutex);
+            if (target->session->in_flight_requests > 0U)
+                --target->session->in_flight_requests;
+        }
         return status;
+    }
     if (result.wait_for(kRequestWaitTimeout) != std::future_status::ready) {
         if (completed->exchange(true))
             return result.get();
