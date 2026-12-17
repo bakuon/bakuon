@@ -199,6 +199,15 @@ if(BAKUON_BUILD_TESTS)
     target_link_libraries(bakuon_test_ignore_shutdown_worker
                           PRIVATE bakuon::ipc bakuon::warnings)
 
+    add_executable(bakuon-shared-memory-integration
+                   tests/integration/test_shared_memory_segment.cpp)
+    target_link_libraries(
+        bakuon-shared-memory-integration
+        PRIVATE bakuon::memory bakuon::platform bakuon::warnings
+    )
+    add_test(NAME bakuon.shared_memory.integration COMMAND bakuon-shared-memory-integration)
+    set_tests_properties(bakuon.shared_memory.integration PROPERTIES TIMEOUT 15)
+
     add_executable(bakuon-control-integration tests/integration/test_control_runtime.cpp)
     target_link_libraries(
         bakuon-control-integration
