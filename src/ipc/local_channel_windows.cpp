@@ -236,8 +236,20 @@ public:
                         "ConnectNamedPipe completion failed", GetLastError());
             }
         }
+        const HANDLE next_pending = CreateNamedPipeA(endpoint_.c_str(),
+            PIPE_ACCESS_DUPLEX | FILE_FLAG_OVERLAPPED,
+            PIPE_TYPE_BYTE | PIPE_READMODE_BYTE | PIPE_WAIT,
+            PIPE_UNLIMITED_INSTANCES, 65536, 65536, 0, nullptr);
+        if (next_pending == INVALID_HANDLE_VALUE) {
+            const DWORD error = GetLastError();
+            if (!DisconnectNamedPipe(pending_))
+                close_handle(pending_);
+            return core::Status::error(core::ErrorCode::Io,
+                                       "CreateNamedPipe for next accept failed", error);
+        }
+
         close_handle(peer->handle_);
-        peer->handle_ = std::exchange(pending_, INVALID_HANDLE_VALUE);
+        peer->handle_ = std::exchange(pending_, next_pending);
         return core::Status::ok();
     }
 
