@@ -1,6 +1,6 @@
 # P0 后续实施路线
 
-> 状态基线：2026-12-15。本文记录 P0 Async IPC 基础能力验收后的后续实施顺序，是后续任务拆分、进度跟踪和阶段验收的依据。
+> 状态基线：2026-12-17。本文记录 P0 Async IPC 基础能力验收后的后续实施顺序，是后续任务拆分、进度跟踪和阶段验收的依据。
 > 当前已通过的里程碑仅为 **P0 Async IPC 基础能力**，不代表 P0 全部完成，也不代表可以进入 P1。除非后续 ADR 或明确评审更新本路线，不得跳过依赖顺序直接推进后续阶段。
 
 ## 总体顺序
@@ -8,8 +8,8 @@
 | 顺序 | 阶段 | 状态 | 主要目标 |
 |---|---|---|---|
 | P0.1 | Async IPC Reliability & Stress Testing | Accepted (macOS follow-up) | 补齐异步 IPC 并发、故障注入和生命周期压力验证 |
-| P0.2 | Supervisor Control Strand & Worker Identity | In Progress | 建立串行化生命周期控制和稳定 Worker 身份/代际隔离 |
-| P0.3 | Automatic Reconnect & Restart Policy | Planned | 实现连接恢复、进程重启、退避和重启预算 |
+| P0.2 | Supervisor Control Strand & Worker Identity | Accepted | 建立串行化生命周期控制和稳定 Worker 身份/代际隔离 |
+| P0.3 | Automatic Reconnect & Restart Policy | In Progress | 实现连接恢复、进程重启、退避和重启预算 |
 | P0.4 | Dynamic Worker Membership | Planned | 支持 Worker 动态加入、Drain、移除和优雅/强制停止 |
 | P0.5 | Cross-platform Lifecycle Validation | Planned | 完成 Windows/Linux/macOS 生命周期验证与平台问题闭环 |
 | P0.6 | CPU Shared Memory & Resource Registry | Planned | 建设 CPU 数据面、Lease/Owner/Generation 和崩溃回收 |
@@ -36,7 +36,7 @@
 
 ## P0.2 — Supervisor Control Strand & Worker Identity
 
-**当前状态：** In Progress。实现分支已建立，正在引入 Asio-backed Control Strand、Envelope WorkerId/Generation 和 stale-generation fencing；本阶段尚未验收，需等待完整 CI 与集成测试结果。
+**当前状态：** Accepted。项目负责人确认分支 `ai/p0.2-control-strand-worker-identity-20261217` 已完成全平台 CI 并合入 `editor`。
 
 **目标：** 在自动重连和重启之前，先统一生命周期状态变更入口并建立可防止陈旧消息污染的新身份模型。
 
@@ -56,9 +56,20 @@
 
 ## P0.3 — Automatic Reconnect & Restart Policy
 
+**当前状态：** In Progress。P0.3a 策略原语已实现并纳入 CTest；Supervisor 级 reconnect/restart 尚未实现。
+
 **目标：** 在稳定身份和生命周期控制模型上实现有界、可诊断的恢复策略。
 
-工作项：
+### P0.3a — Restart Policy Primitive（已提交，待 CI 验证）
+
+- 新增 `RestartPolicy` 值类型，提供 capped exponential backoff、bounded jitter 和 rolling restart budget。
+- 配置通过工厂方法验证，无效参数返回 `std::nullopt`。
+- 单元测试覆盖退避增长与封顶、backoff reset、滚动窗口预算耗尽/过期和 jitter 边界。
+- 设计边界记录于 [ADR 0009](../adr/0009-worker-reconnect-and-restart-policy.md)。
+- 本切片不代表 Supervisor 已具备自动恢复能力。
+
+### 后续工作项
+
 - 区分同一 Worker 进程的 IPC Channel reconnect 与 Worker 进程退出后的 process restart。
 - 定义 reconnect timeout、retry window 和旧 Session 清理行为。
 - 进程重启后分配新的 Generation，并拒绝旧 Session/旧 Generation 的迟到数据。
@@ -135,8 +146,8 @@
 
 - [x] P0 Async IPC 基础能力：用户已确认该基础里程碑通过。
 - [x] P0.1 Async IPC Reliability & Stress Testing：项目负责人确认 Linux/Windows CI 构建与测试通过；macOS 构建失败单独跟进，不阻塞 P0.2。
-- [ ] P0.2 Supervisor Control Strand & Worker Identity（实现与跨平台 CI 验收中）
-- [ ] P0.3 Automatic Reconnect & Restart Policy
+- [x] P0.2 Supervisor Control Strand & Worker Identity（项目负责人确认全平台 CI 通过并合入 editor）
+- [ ] P0.3 Automatic Reconnect & Restart Policy（P0.3a 已实现，待 CI；P0.3b～P0.3d 未完成）
 - [ ] P0.4 Dynamic Worker Membership
 - [ ] P0.5 Cross-platform Lifecycle Validation
 - [ ] P0.6 CPU Shared Memory & Resource Registry
