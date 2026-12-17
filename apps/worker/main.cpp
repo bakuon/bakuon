@@ -80,6 +80,10 @@ int main(int argc, char** argv)
         return 5;
     }
 
+    const auto supervisor_process_instance_id = acknowledgement.source_instance_id();
+    if (supervisor_process_instance_id.empty())
+        return 5;
+
     for (;;) {
         bakuon::protocol::v1::Envelope request;
         status = channel.receive(request);
@@ -88,6 +92,7 @@ int main(int argc, char** argv)
         if (request.protocol_major() != bakuon::ipc::kProtocolMajor
             || request.protocol_minor() != bakuon::ipc::kProtocolMinor
             || request.runtime_instance_id() != runtime_id
+            || request.source_instance_id() != supervisor_process_instance_id
             || request.target_instance_id() != hello.source_instance_id()
             || request.worker_id() != worker_id
             || request.worker_generation() != generation) {
