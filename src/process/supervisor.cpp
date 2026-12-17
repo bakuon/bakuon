@@ -3,6 +3,7 @@
 #include <bakuon/platform/platform.hpp>
 #include <bakuon/platform/process.hpp>
 #include <bakuon/process/supervisor.hpp>
+#include <bakuon/process/restart_policy.hpp>
 
 #include <algorithm>
 #include <atomic>
@@ -26,6 +27,8 @@ constexpr auto kRequestWaitTimeout = std::chrono::milliseconds{2500};
 constexpr auto kReconnectWindow = std::chrono::seconds{10};
 constexpr auto kReconnectAcceptPoll = std::chrono::milliseconds{5};
 constexpr auto kReconnectHandshakeTimeout = std::chrono::milliseconds{250};
+constexpr auto kRestartHandshakeTimeout = std::chrono::milliseconds{250};
+constexpr auto kRestartPollInterval = std::chrono::milliseconds{10};
 constexpr int kGracefulShutdownMs = 3000;
 constexpr int kForcedShutdownMs = 2000;
 constexpr std::size_t kMaximumWorkers = 32;
@@ -81,7 +84,13 @@ void post_control(const std::shared_ptr<ipc::AsyncSerialExecutor>& executor,
         return to == WorkerState::Ready || to == WorkerState::Exited
             || to == WorkerState::Stopping;
     case WorkerState::Exited:
-        return to == WorkerState::Stopping || to == WorkerState::Stopped;
+        return to == WorkerState::Backoff || to == WorkerState::Stopping
+            || to == WorkerState::Stopped;
+    case WorkerState::Backoff:
+        return to == WorkerState::Starting || to == WorkerState::Failed
+            || to == WorkerState::Stopping;
+    case WorkerState::Failed:
+        return to == WorkerState::Backoff || to == WorkerState::Stopping;
     case WorkerState::Stopping:
         return to == WorkerState::Stopped;
     case WorkerState::Stopped:
@@ -137,10 +146,18 @@ struct Supervisor::WorkerSession final {
     ipc::LocalChannel server;
     std::shared_ptr<ipc::AsyncFramedChannel> channel;
     WorkerInfo info;
+    platform::ProcessSpec process_spec;
+    RestartPolicyConfig restart_policy_config;
+    std::optional<RestartPolicy> restart_policy;
+    std::chrono::steady_clock::time_point next_restart_time{};
+    std::chrono::steady_clock::time_point launch_deadline{};
     std::uint64_t channel_epoch{};
     std::chrono::steady_clock::time_point reconnect_deadline{};
     bool heartbeat_pending{};
     bool reconnect_requested{};
+    bool restart_scheduled{};
+    bool process_failure_handled{};
+    bool termination_requested{};
 };
 
 struct Supervisor::SharedState final {
@@ -154,7 +171,11 @@ struct Supervisor::SharedState final {
     std::vector<WorkerInfo> workers;
 };
 
-Supervisor::Supervisor() : state_(std::make_shared<SharedState>()) {}
+Supervisor::Supervisor(RestartPolicyConfig restart_policy)
+    : state_(std::make_shared<SharedState>()),
+      restart_policy_config_(std::move(restart_policy))
+{
+}
 
 Supervisor::~Supervisor()
 {
