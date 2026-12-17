@@ -46,7 +46,11 @@ int main(int argc, char** argv)
     auto hello = bakuon::ipc::make_envelope();
     hello.set_runtime_instance_id(runtime_id);
     hello.set_worker_id(worker_id);
+#if defined(BAKUON_TEST_WRONG_HANDSHAKE_GENERATION)
+    hello.set_worker_generation(generation + 1U);
+#else
     hello.set_worker_generation(generation);
+#endif
     auto* handshake = hello.mutable_handshake();
     handshake->set_min_protocol_major(bakuon::ipc::kProtocolMajor);
     handshake->set_max_protocol_major(bakuon::ipc::kProtocolMajor);
@@ -60,6 +64,9 @@ int main(int argc, char** argv)
     status = channel.send(hello);
     if (!status)
         return 4;
+#if defined(BAKUON_TEST_WRONG_HANDSHAKE_GENERATION)
+    return 0;
+#endif
 
     bakuon::protocol::v1::Envelope acknowledgement;
     status = channel.receive(acknowledgement, bakuon::ipc::kMaxMessageBytes,

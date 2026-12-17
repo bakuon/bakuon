@@ -85,8 +85,8 @@ bool wait_until_worker_unready(bakuon::supervisor::Supervisor& runtime,
 
 int main(int argc, char** argv)
 {
-    if (argc != 4)
-        return fail("expected normal, heartbeat-fault and stale-generation worker paths");
+    if (argc != 5)
+        return fail("expected normal, heartbeat-fault, stale-response and bad-handshake worker paths");
     if (!test_accept_timeout())
         return fail("accept timeout was not reported");
     if (!test_receive_timeout())
@@ -137,6 +137,9 @@ int main(int argc, char** argv)
     if (!terminate_worker(workers.front().pid)
         || !wait_until_worker_unready(runtime, 0U))
         return fail("worker process exit was not detected by the supervisor");
+    workers = runtime.workers();
+    if (workers.front().state != bakuon::supervisor::WorkerState::Exited)
+        return fail("terminated Worker was not distinguished from an unhealthy live Worker");
 
     constexpr std::size_t shutdown_race_count = 32U;
     std::barrier shutdown_gate{static_cast<std::ptrdiff_t>(shutdown_race_count + 1U)};
@@ -206,6 +209,17 @@ int main(int argc, char** argv)
     status = stale_generation_runtime.stop();
     if (!status)
         return fail("stale-generation test runtime did not shut down cleanly");
+
+    bakuon::supervisor::Supervisor bad_handshake_runtime;
+    status = bad_handshake_runtime.start(argv[4], 1U);
+    if (status)
+        return fail("Supervisor accepted a Worker handshake with a stale generation");
+    const auto rejected_workers = bad_handshake_runtime.workers();
+    if (rejected_workers.size() != 1U
+        || rejected_workers.front().state != bakuon::supervisor::WorkerState::Stopped
+        || rejected_workers.front().ready) {
+        return fail("rejected handshake did not clean up the provisional Worker");
+    }
 
     std::cout << "Control IPC identity, generation fencing, heartbeat and shutdown checks passed\n";
     return EXIT_SUCCESS;

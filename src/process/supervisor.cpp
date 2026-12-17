@@ -460,8 +460,20 @@ core::Status Supervisor::start(std::string_view worker_executable,
                         return;
                     auto* worker = find_worker(state->workers, identity.id,
                         identity.generation, identity.process_instance_id);
-                    if (worker)
-                        (void)transition(*worker, WorkerState::Unhealthy);
+                    const auto session = std::find_if(
+                        state->sessions.begin(), state->sessions.end(),
+                        [&identity](const auto& candidate) {
+                            return candidate->info.id == identity.id
+                                && candidate->info.generation == identity.generation
+                                && candidate->info.process_instance_id
+                                    == identity.process_instance_id;
+                        });
+                    if (worker && session != state->sessions.end()) {
+                        const auto next_state = (*session)->process.valid()
+                                && !(*session)->process.running()
+                            ? WorkerState::Exited : WorkerState::Unhealthy;
+                        (void)transition(*worker, next_state);
+                    }
                 });
             });
         if (!status)
