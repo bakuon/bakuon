@@ -82,6 +82,10 @@ target_include_directories(
 )
 target_link_libraries(bakuon_memory PUBLIC bakuon::platform PRIVATE bakuon::warnings)
 
+if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
+    target_link_libraries(bakuon_memory PUBLIC atomic)
+endif()
+
 if(WIN32)
     set(BAKUON_IPC_PLATFORM_SOURCE src/ipc/local_channel_windows.cpp)
 else()

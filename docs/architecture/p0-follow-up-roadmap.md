@@ -178,6 +178,11 @@ P0.6a 的设计边界记录于 [ADR 0012](../adr/0012-shared-memory-segment-abi.
 - 当前队列 API 是非阻塞 try_push/try_pop，Full/Empty 显式返回；不覆盖未消费元素，不实现 Block、DropOldest、LatestOnly。进程共享等待/唤醒与策略化背压需后续 ADR/切片实现。
 - Owner/Permission、多消费者 Lease、进程崩溃回收、MPSC producer reservation crash recovery 均不属于本切片。
 
+**跨平台 CI 回归（run 50221614656）：**
+- Linux GCC、Windows MSVC：Build 与 CTest 全部通过。
+- Linux Clang：链接阶段缺少 __atomic_is_lock_free 对应的 libatomic 传递依赖。
+- macOS Apple Clang：Build 通过；共享内存创建测试失败，POSIX 共享内存名称长度超出 macOS 限制。
+- 修复方案见 [ADR 0014](../adr/0014-posix-shared-memory-naming.md)；修复后的四平台 CI 仍待验证。
 
 **前置条件：** P0.1 至 P0.5 已完成并通过对应验收。
 
