@@ -1,5 +1,6 @@
 #include <bakuon/platform/shared_memory.hpp>
 
+#include <cstdint>
 #include <limits>
 #include <string>
 #include <utility>
@@ -33,7 +34,35 @@ bool valid_name(std::string_view name) noexcept
 #if !defined(_WIN32)
 std::string posix_name(std::string_view name)
 {
-    return "/" + std::string(name);
+    constexpr std::uint64_t kFnvPrime = 1099511628211ULL;
+    constexpr char kHexDigits[] = "0123456789abcdef";
+
+    // POSIX shared-memory names are length-limited on macOS; use a stable
+    // fixed-size key so the public logical name remains platform-independent.
+    std::uint64_t first_hash = 14695981039346656037ULL;
+    std::uint64_t second_hash = 7809847782465536322ULL;
+    for (const char character : name) {
+        const auto byte = static_cast<std::uint64_t>(
+            static_cast<unsigned char>(character));
+        first_hash ^= byte;
+        first_hash *= kFnvPrime;
+        second_hash ^= byte + 0x9e3779b97f4a7c15ULL;
+        second_hash *= kFnvPrime;
+        second_hash ^= second_hash >> 29U;
+    }
+
+    std::string result;
+    result.reserve(31U);
+    result.push_back('/');
+    for (std::size_t index = 0U; index < 15U; ++index) {
+        const auto hash = index < 8U ? first_hash : second_hash;
+        const auto byte_index = index < 8U ? index : index - 8U;
+        const auto shift = static_cast<unsigned int>((7U - byte_index) * 8U);
+        const auto byte = static_cast<unsigned int>((hash >> shift) & 0xffULL);
+        result.push_back(kHexDigits[(byte >> 4U) & 0x0fU]);
+        result.push_back(kHexDigits[byte & 0x0fU]);
+    }
+    return result;
 }
 #endif
 
