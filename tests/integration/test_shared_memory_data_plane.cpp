@@ -44,11 +44,11 @@ int consume(
 {
     using namespace bakuon::memory;
 
-    SegmentError error{};
+    SegmentError segment_error{};
     auto segment = SharedMemorySegment::open(
-        name, static_cast<std::size_t>(kSegmentSize), error);
+        name, static_cast<std::size_t>(kSegmentSize), segment_error);
     if (!segment) {
-        std::cerr << "consumer failed to open segment: " << to_string(error) << '\n';
+        std::cerr << "consumer failed to open segment: " << to_string(segment_error) << '\n';
         return EXIT_FAILURE;
     }
 
@@ -61,7 +61,7 @@ int consume(
         - static_cast<std::uintptr_t>(pool_offset);
     if (consumer_base == producer_base) {
         auto alternate = SharedMemorySegment::open(
-            name, static_cast<std::size_t>(kSegmentSize), error);
+            name, static_cast<std::size_t>(kSegmentSize), segment_error);
         if (!alternate) {
             std::cerr << "consumer could not create an alternate mapping\n";
             return EXIT_FAILURE;
@@ -80,12 +80,13 @@ int consume(
         }
     }
 
-    auto pool = FixedBufferPool::open(segment, pool_offset, error);
-    auto ring = SpscRing::open(segment, ring_offset, error);
-    auto events = MpscEventQueue::open(segment, event_offset, error);
+    MemoryError memory_error{};
+    auto pool = FixedBufferPool::open(segment, pool_offset, memory_error);
+    auto ring = SpscRing::open(segment, ring_offset, memory_error);
+    auto events = MpscEventQueue::open(segment, event_offset, memory_error);
     if (!pool || !ring || !events) {
         std::cerr << "consumer failed to attach data-plane structures: "
-                  << to_string(error) << '\n';
+                  << to_string(memory_error) << '\n';
         return EXIT_FAILURE;
     }
 
@@ -140,25 +141,26 @@ int produce(std::string_view executable)
         return EXIT_FAILURE;
     }
 
-    SegmentError error{};
+    SegmentError segment_error{};
     auto segment = SharedMemorySegment::create(
         name,
         static_cast<std::size_t>(kSegmentSize),
         8001U,
         0U,
-        error);
+        segment_error);
     if (!segment) {
-        std::cerr << "producer failed to create segment: " << to_string(error) << '\n';
+        std::cerr << "producer failed to create segment: " << to_string(segment_error) << '\n';
         return EXIT_FAILURE;
     }
 
+    MemoryError memory_error{};
     auto pool = FixedBufferPool::create(
-        segment, pool_offset, kPoolSlots, kPayloadCapacity, 64U, error);
-    auto ring = SpscRing::create(segment, ring_offset, kQueueCapacity, error);
-    auto events = MpscEventQueue::create(segment, event_offset, kQueueCapacity, error);
+        segment, pool_offset, kPoolSlots, kPayloadCapacity, 64U, memory_error);
+    auto ring = SpscRing::create(segment, ring_offset, kQueueCapacity, memory_error);
+    auto events = MpscEventQueue::create(segment, event_offset, kQueueCapacity, memory_error);
     if (!pool || !ring || !events) {
         std::cerr << "producer failed to initialize data-plane structures: "
-                  << to_string(error) << '\n';
+                  << to_string(memory_error) << '\n';
         return EXIT_FAILURE;
     }
 

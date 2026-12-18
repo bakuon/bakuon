@@ -58,23 +58,24 @@ int main()
     CHECK(ring_size.has_value());
     const auto event_offset = align_up(ring_offset + *ring_size, 64U);
 
+    MemoryError memory_error{};
     auto pool = FixedBufferPool::create(
-        segment, pool_offset, pool_slots, payload_capacity, 64U, segment_error);
+        segment, pool_offset, pool_slots, payload_capacity, 64U, memory_error);
     CHECK(pool);
     CHECK(pool.slot_count() == pool_slots);
     CHECK(pool.payload_capacity() == payload_capacity);
     CHECK(pool.available_slots() == pool_slots);
 
-    auto ring = SpscRing::create(segment, ring_offset, 4U, segment_error);
+    auto ring = SpscRing::create(segment, ring_offset, 4U, memory_error);
     CHECK(ring);
     CHECK(ring.capacity() == 4U);
-    auto opened_ring = SpscRing::open(segment, ring_offset, segment_error);
+    auto opened_ring = SpscRing::open(segment, ring_offset, memory_error);
     CHECK(opened_ring);
 
-    auto events = MpscEventQueue::create(segment, event_offset, queue_capacity, segment_error);
+    auto events = MpscEventQueue::create(segment, event_offset, queue_capacity, memory_error);
     CHECK(events);
     CHECK(events.capacity() == queue_capacity);
-    auto opened_events = MpscEventQueue::open(segment, event_offset, segment_error);
+    auto opened_events = MpscEventQueue::open(segment, event_offset, memory_error);
     CHECK(opened_events);
 
     {
@@ -145,10 +146,10 @@ int main()
 
     constexpr std::uint64_t producer_count = 4U;
     constexpr std::uint64_t events_per_producer = 64U;
-    std::array<std::jthread, producer_count> producers;
+    std::array<std::thread, producer_count> producers;
     std::atomic<bool> producer_failed{false};
     for (std::uint64_t producer = 0U; producer < producer_count; ++producer) {
-        producers[static_cast<std::size_t>(producer)] = std::jthread{
+        producers[static_cast<std::size_t>(producer)] = std::thread{
             [&, producer] {
                 for (std::uint64_t sequence = 0U; sequence < events_per_producer; ++sequence) {
                     const MemoryEvent event{

@@ -221,7 +221,7 @@ BufferWriteLease& BufferWriteLease::operator=(BufferWriteLease&& other) noexcept
     if (this != &other) {
         cancel();
         metadata_ = std::exchange(other.metadata_, nullptr);
-        bytes_ = std::exchange(other.bytes_, std::span<std::byte>{});
+        bytes_ = std::exchange(other.bytes_, std::span<const std::byte>{});
         slot_index_ = std::exchange(other.slot_index_, 0U);
         generation_ = std::exchange(other.generation_, 0U);
         payload_offset_ = std::exchange(other.payload_offset_, 0U);
