@@ -123,7 +123,13 @@ ResourceLease& ResourceLease::operator=(ResourceLease&& other) noexcept {
 }
 
 ResourceLease::operator bool() const noexcept {
-    return lease_id_ != 0U && state_value_ != LeaseState::Released;
+    if (lease_id_ == 0U || state_value_ == LeaseState::Released)
+        return false;
+    const auto state = state_.lock();
+    if (!state)
+        return false;
+    std::lock_guard lock(state->mutex);
+    return state->leases.contains(lease_id_);
 }
 ResourceId ResourceLease::resource_id() const noexcept { return resource_id_; }
 std::string_view ResourceLease::principal_id() const noexcept { return principal_id_; }
@@ -296,6 +302,46 @@ bool ResourceRegistry::retire(ResourceId id, std::string_view owner, ResourceErr
     record.snapshot.state = ResourceState::Retiring;
     make_destroyed(record);
     return true;
+}
+
+RecoveryReport ResourceRegistry::recover_process(std::string_view dead_process_instance_id) {
+    RecoveryReport report{};
+    if (!state_ || dead_process_instance_id.empty())
+        return report;
+
+    std::lock_guard lock(state_->mutex);
+    for (auto& [resource_id, record] : state_->resources) {
+        static_cast<void>(resource_id);
+        if (record.snapshot.owner_process_instance_id == dead_process_instance_id
+            && record.snapshot.state != ResourceState::Retiring
+            && record.snapshot.state != ResourceState::Destroyed) {
+            record.snapshot.state = ResourceState::Retiring;
+            ++report.retired_resources;
+        }
+        if (record.grants.erase(std::string{dead_process_instance_id}) != 0U)
+            ++report.removed_grants;
+    }
+
+    for (auto lease = state_->leases.begin(); lease != state_->leases.end();) {
+        if (lease->second.principal_id != dead_process_instance_id) {
+            ++lease;
+            continue;
+        }
+        const auto resource = state_->resources.find(lease->second.resource_id.value);
+        if (resource != state_->resources.end()
+            && resource->second.snapshot.id == lease->second.resource_id
+            && resource->second.snapshot.active_leases > 0U) {
+            --resource->second.snapshot.active_leases;
+        }
+        lease = state_->leases.erase(lease);
+        ++report.reclaimed_leases;
+    }
+
+    for (auto& [resource_id, record] : state_->resources) {
+        static_cast<void>(resource_id);
+        make_destroyed(record);
+    }
+    return report;
 }
 
 std::optional<ResourceSnapshot> ResourceRegistry::inspect(ResourceId id) const {
