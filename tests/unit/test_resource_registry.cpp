@@ -72,6 +72,8 @@ int main() {
     auto second_lease = registry.acquire(*reused, "consumer-b", Permission::Read | Permission::Write, error);
     CHECK(second_lease.has_value());
     CHECK(registry.revoke(*reused, "owner-process", "consumer-b", Permission::Write, error));
+    CHECK(static_cast<bool>(*second_lease));
+    CHECK(second_lease->permissions() == (Permission::Read | Permission::Write));
     CHECK(!registry.acquire(*reused, "consumer-b", Permission::Write, error).has_value());
     CHECK(error == ResourceError::PermissionDenied);
     CHECK(registry.acquire(*reused, "owner-process", Permission::Export, error).has_value());
