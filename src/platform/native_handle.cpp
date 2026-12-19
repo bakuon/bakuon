@@ -16,15 +16,16 @@ NativeHandle::~NativeHandle()
     reset();
 }
 
-NativeHandle::NativeHandle(NativeHandle&& o) noexcept
-    : value_(o.release())
+NativeHandle::NativeHandle(NativeHandle&& other) noexcept
+    : value_(other.release())
 {
 }
 
-NativeHandle& NativeHandle::operator=(NativeHandle&& o) noexcept
+NativeHandle& NativeHandle::operator=(NativeHandle&& other) noexcept
 {
-    if (this != &o)
-        reset(o.release());
+    if (this != &other) {
+        reset(other.release());
+    }
     return *this;
 }
 
@@ -42,16 +43,19 @@ std::intptr_t NativeHandle::release() noexcept
     return std::exchange(value_, -1);
 }
 
-void NativeHandle::reset(std::intptr_t v) noexcept
+void NativeHandle::reset(std::intptr_t value) noexcept
 {
+    if (value == value_) {
+        return;
+    }
     if (valid()) {
 #if defined(_WIN32)
-        CloseHandle(reinterpret_cast<HANDLE>(value_));
+        static_cast<void>(CloseHandle(reinterpret_cast<HANDLE>(value_)));
 #else
-        ::close(static_cast<int>(value_));
+        static_cast<void>(::close(static_cast<int>(value_)));
 #endif
     }
-    value_ = v;
+    value_ = value;
 }
 
 } // namespace bakuon::platform
