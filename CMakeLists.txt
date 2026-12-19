@@ -235,6 +235,18 @@ if(BAKUON_BUILD_TESTS)
     add_test(NAME bakuon.resource.registry COMMAND bakuon-resource-registry-tests)
     set_tests_properties(bakuon.resource.registry PROPERTIES TIMEOUT 15)
 
+    add_executable(bakuon-resource-crash-recovery-integration
+                   tests/integration/test_resource_crash_recovery.cpp)
+    target_link_libraries(
+        bakuon-resource-crash-recovery-integration
+        PRIVATE bakuon::resource bakuon::platform bakuon::warnings
+    )
+    add_test(
+        NAME bakuon.resource.crash_recovery.integration
+        COMMAND bakuon-resource-crash-recovery-integration
+    )
+    set_tests_properties(bakuon.resource.crash_recovery.integration PROPERTIES TIMEOUT 15)
+
     add_executable(bakuon-handle-broker-tests tests/unit/test_handle_broker.cpp)
     target_link_libraries(bakuon-handle-broker-tests PRIVATE bakuon::platform bakuon::warnings)
     add_test(NAME bakuon.platform.handle_broker COMMAND bakuon-handle-broker-tests)
