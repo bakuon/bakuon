@@ -220,7 +220,7 @@ P0.6a 的设计边界记录于 [ADR 0012](../adr/0012-shared-memory-segment-abi.
 
 设计边界记录于 [ADR 0017](../adr/0017-process-death-resource-recovery.md)。
 
-- 新增 Supervisor 授权的 `ResourceRegistry::recover_process(ProcessInstanceId)`。
+- 新增 `ResourceRegistry::recover_process(ProcessInstanceId)` 回收原语，后续由 Supervisor 在确认进程退出并 reap 后调用；本切片尚未接入 Supervisor monitor。
 - 仅在进程确认退出并完成 reap 后调用；以 Process Instance ID 为身份，不以 PID 作为资源归属键。
 - 清理死亡进程的 grants 与其 principal 持有的 leases；死亡 Owner 的资源进入 Retiring。
 - 其他存活 principal 的 Lease 不受影响；最后一个存活 Lease 释放后，资源才进入 Destroyed。
