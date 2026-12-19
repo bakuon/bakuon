@@ -4,7 +4,6 @@
 #include <mutex>
 #include <unordered_map>
 #include <utility>
-#include <vector>
 
 namespace bakuon::resource {
 namespace {
@@ -42,9 +41,7 @@ namespace detail {
 struct RegistryState final {
     mutable std::mutex mutex;
     std::unordered_map<std::uint64_t, ResourceRecord> resources;
-    std::unordered_map<std::uint64_t, std::uint64_t> generations;
     std::unordered_map<std::uint64_t, LeaseRecord> leases;
-    std::vector<std::uint64_t> reusable_ids;
     std::uint64_t next_resource_id{1U};
     std::uint64_t next_lease_id{1U};
 };
@@ -61,12 +58,9 @@ namespace {
     return ResourceError::None;
 }
 
-void make_destroyed(ResourceRecord& record, std::vector<std::uint64_t>& reusable_ids) {
-    if (record.snapshot.state == ResourceState::Retiring && record.snapshot.active_leases == 0U) {
+void make_destroyed(ResourceRecord& record) {
+    if (record.snapshot.state == ResourceState::Retiring && record.snapshot.active_leases == 0U)
         record.snapshot.state = ResourceState::Destroyed;
-        if (record.snapshot.id.generation != std::numeric_limits<std::uint64_t>::max())
-            reusable_ids.push_back(record.snapshot.id.value);
-    }
 }
 
 [[nodiscard]] bool release_lease(const std::shared_ptr<detail::RegistryState>& state,
@@ -80,7 +74,7 @@ void make_destroyed(ResourceRecord& record, std::vector<std::uint64_t>& reusable
         resource->second.snapshot.id.generation == resource_id.generation &&
         resource->second.snapshot.active_leases > 0U) {
         --resource->second.snapshot.active_leases;
-        make_destroyed(resource->second, state->reusable_ids);
+        make_destroyed(resource->second);
     }
     state->leases.erase(lease);
     return true;
@@ -169,17 +163,13 @@ std::optional<ResourceId> ResourceRegistry::create(const ResourceCreateInfo& inf
     std::lock_guard lock(state_->mutex);
     std::uint64_t value{};
     std::uint64_t generation{};
-    while (!state_->reusable_ids.empty()) {
-        value = state_->reusable_ids.back();
-        state_->reusable_ids.pop_back();
-        const auto current = state_->generations.find(value);
-        if (current == state_->generations.end() ||
-            current->second == std::numeric_limits<std::uint64_t>::max()) {
-            value = 0U;
-            continue;
+    for (const auto& [candidate_id, candidate] : state_->resources) {
+        if (candidate.snapshot.state == ResourceState::Destroyed &&
+            candidate.snapshot.id.generation != std::numeric_limits<std::uint64_t>::max()) {
+            value = candidate_id;
+            generation = candidate.snapshot.id.generation + 1U;
+            break;
         }
-        generation = current->second + 1U;
-        break;
     }
     if (value == 0U) {
         if (state_->next_resource_id == 0U ||
@@ -194,7 +184,6 @@ std::optional<ResourceId> ResourceRegistry::create(const ResourceCreateInfo& inf
     const ResourceId id{value, generation};
     ResourceSnapshot snapshot{id, info.kind, info.segment_id, info.offset, info.length,
                                info.owner_process_instance_id, info.label, ResourceState::Created, 0U};
-    state_->generations.insert_or_assign(value, generation);
     state_->resources.insert_or_assign(value, ResourceRecord{std::move(snapshot), {}});
     return id;
 }
@@ -283,10 +272,14 @@ std::optional<ResourceLease> ResourceRegistry::acquire(ResourceId id, std::strin
         return std::nullopt;
     }
 
+    std::string lease_principal{principal};
+    std::string handle_principal{principal};
     const auto lease_id = state_->next_lease_id++;
-    state_->leases.emplace(lease_id, LeaseRecord{id, std::string{principal}, permissions, LeaseState::Acquired});
+    state_->leases.emplace(
+        lease_id,
+        LeaseRecord{id, std::move(lease_principal), permissions, LeaseState::Acquired});
     ++record.snapshot.active_leases;
-    return ResourceLease{state_, lease_id, id, std::string{principal}, permissions};
+    return ResourceLease{state_, lease_id, id, std::move(handle_principal), permissions};
 }
 
 bool ResourceRegistry::retire(ResourceId id, std::string_view owner, ResourceError& error) {
@@ -301,7 +294,7 @@ bool ResourceRegistry::retire(ResourceId id, std::string_view owner, ResourceErr
     if (record.snapshot.state == ResourceState::Destroyed ||
         record.snapshot.state == ResourceState::Retiring) return true;
     record.snapshot.state = ResourceState::Retiring;
-    make_destroyed(record, state_->reusable_ids);
+    make_destroyed(record);
     return true;
 }
 
