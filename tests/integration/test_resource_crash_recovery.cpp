@@ -7,7 +7,7 @@
 #include <string_view>
 #include <thread>
 
-#define CHECK(condition) do { if (!(condition)) { std::cerr << "FAIL: " #condition " at " << __LINE__ << '\\n'; return EXIT_FAILURE; } } while (false)
+#define CHECK(condition) do { if (!(condition)) { std::cerr << "FAIL: " #condition " at " << __LINE__ << '\n'; return EXIT_FAILURE; } } while (false)
 
 namespace {
 
@@ -99,6 +99,6 @@ int main(int argc, char** argv)
     CHECK(snapshot->active_leases == 0U);
     CHECK(registry.retire(*shared_id, "resource-owner", error));
 
-    std::cout << "Process-death resource recovery integration passed\\n";
+    std::cout << "Process-death resource recovery integration passed\n";
     return EXIT_SUCCESS;
 }
