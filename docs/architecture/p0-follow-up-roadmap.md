@@ -1,7 +1,7 @@
 # P0 后续实施路线
 
 > 状态基线：2026-12-20。本文记录 P0 Async IPC 基础能力验收后的后续实施顺序，是后续任务拆分、进度跟踪和阶段验收的依据。
-> 当前已通过 **P0 Async IPC 基础能力及 P0.1 至 P0.5**；P0.6a/P0.6b/P0.6c 已完成，P0.6d 正在实施。P0.6 完成并经评审前不启动 P1。
+> 当前已通过 **P0 Async IPC 基础能力及 P0.1 至 P0.5**；P0.6a/P0.6b/P0.6c/P0.6d 已完成，P0.6e 正在实施。P0.6 完成并经评审前不启动 P1。
 
 ## 总体顺序
 
@@ -200,7 +200,7 @@ P0.6a 的设计边界记录于 [ADR 0012](../adr/0012-shared-memory-segment-abi.
 - Lease RAII、并发 Acquire/Release、多消费者 Retiring 行为有测试。
 - Linux GCC、Linux Clang、Windows MSVC、macOS Apple Clang CI 全部通过。
 
-### P0.6d — Native Handle RAII and Handle Broker（实施中）
+### P0.6d — Native Handle RAII and Handle Broker（已完成）
 
 设计边界记录于 [ADR 0016](../adr/0016-native-handle-raii-and-broker.md)。
 
@@ -214,6 +214,24 @@ P0.6a 的设计边界记录于 [ADR 0012](../adr/0012-shared-memory-segment-abi.
 - NativeHandle 移动/关闭和本地 Duplicate 有测试。
 - POSIX SCM_RIGHTS 传递后接收端可独立使用句柄。
 - Windows DuplicateHandle 目标进程传递与失败清理有测试。
+- Linux GCC、Linux Clang、Windows MSVC、macOS Apple Clang CI 全部通过。
+
+### P0.6e — Owner Crash Recovery and Resource Reclamation（实施中）
+
+设计边界记录于 [ADR 0017](../adr/0017-process-death-resource-recovery.md)。
+
+- 新增 Supervisor 授权的 `ResourceRegistry::recover_process(ProcessInstanceId)`。
+- 仅在进程确认退出并完成 reap 后调用；以 Process Instance ID 为身份，不以 PID 作为资源归属键。
+- 清理死亡进程的 grants 与其 principal 持有的 leases；死亡 Owner 的资源进入 Retiring。
+- 其他存活 principal 的 Lease 不受影响；最后一个存活 Lease 释放后，资源才进入 Destroyed。
+- 恢复操作幂等；已被回收的 ResourceLease 后续析构不会重复减少计数。
+- 增加真实子进程终止/回收的集成测试，验证一个 Worker 崩溃不会回收另一个存活 Worker 的 Lease。
+
+**当前限制：** P0.6e 当前交付的是 ResourceRegistry 进程身份/Lease 回收切片；共享 Buffer Pool Slot 的 Owner 标记与回收、MPSC producer reservation crash recovery、Native Handle 的远端撤销仍未实现。MPSC 队列发生无法判定的生产者崩溃时必须隔离并重建整个数据面 Session，不得尝试复用可能不一致的队列。
+
+验收标准：
+- Owner/Consumer death recovery、幂等性、存活 Lease 保留和 Generation 隔离有测试。
+- 多进程故障测试确认死亡进程的 Lease 被回收，其他进程的 Lease 不被误回收。
 - Linux GCC、Linux Clang、Windows MSVC、macOS Apple Clang CI 全部通过。
 
 **前置条件：** P0.1 至 P0.5 已完成并通过对应验收。
@@ -244,7 +262,7 @@ P0.6a 的设计边界记录于 [ADR 0012](../adr/0012-shared-memory-segment-abi.
 - [x] P0.3 Automatic Reconnect & Restart Policy（项目负责人确认 P0.3d 四平台 CI 全部通过并合入 editor）
 - [x] P0.4 Dynamic Worker Membership（已合入 editor；macOS 回归由 P0.5 修复并通过四平台 CI）
 - [x] P0.5 Cross-platform Lifecycle Validation（PR #20；四平台 CI run 50072092149 全部成功）
-- [ ] P0.6 CPU Shared Memory & Resource Registry（实施中；P0.6a/P0.6b/P0.6c 已合并并通过四平台 CI；P0.6d 正在实施）
+- [ ] P0.6 CPU Shared Memory & Resource Registry（实施中；P0.6a/P0.6b/P0.6c/P0.6d 已合并并通过四平台 CI；P0.6e 正在实施）
 - [ ] P1 图形与数据面：在 P0 后续路线完成并经评审前不启动。
 
 注意：勾选状态代表项目阶段验收状态，不代表某个代码分支中存在相关接口或部分实现。每次阶段状态变更都必须附上对应 PR/commit、实际构建命令、测试结果和未解决限制。
