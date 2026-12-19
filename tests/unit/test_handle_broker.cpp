@@ -46,11 +46,22 @@ int main()
     auto duplicate = bakuon::platform::HandleBroker::duplicate(source, error);
     CHECK(duplicate.valid());
     CHECK(error == bakuon::platform::HandleBrokerError::None);
+    auto moved_duplicate = std::move(duplicate);
+    CHECK(!duplicate.valid());
+    CHECK(moved_duplicate.valid());
+    duplicate = std::move(moved_duplicate);
+    CHECK(!moved_duplicate.valid());
+    CHECK(duplicate.valid());
+    const auto duplicate_value = duplicate.get();
+    duplicate.reset(duplicate_value);
+    CHECK(duplicate.valid());
 
     const bakuon::platform::HandleTransferMetadata metadata{42U, 7U, 1U, 3U};
     CHECK(bakuon::platform::HandleBroker::send(
         send_channel, source, target, metadata, error));
     CHECK(error == bakuon::platform::HandleBrokerError::None);
+    source.reset();
+    CHECK(!source.valid());
     auto received = bakuon::platform::HandleBroker::receive(receive_channel, error);
     CHECK(received.has_value());
     CHECK(received->handle.valid());
@@ -60,22 +71,39 @@ int main()
     CHECK(received->metadata.access_mask == metadata.access_mask);
 
 #if defined(_WIN32)
-    const char payload[] = "broker";
+    const char duplicate_payload[] = "duplicate";
     DWORD written{};
-    CHECK(WriteFile(reinterpret_cast<HANDLE>(source_writer.get()), payload, sizeof(payload), &written, nullptr) != FALSE);
-    char received_payload[sizeof(payload)]{};
+    CHECK(WriteFile(reinterpret_cast<HANDLE>(source_writer.get()), duplicate_payload,
+                    sizeof(duplicate_payload), &written, nullptr) != FALSE);
+    char duplicate_result[sizeof(duplicate_payload)]{};
     DWORD read{};
-    CHECK(ReadFile(reinterpret_cast<HANDLE>(received->handle.get()),
-        received_payload, sizeof(received_payload), &read, nullptr) != FALSE);
-    CHECK(std::memcmp(payload, received_payload, sizeof(payload)) == 0);
+    CHECK(ReadFile(reinterpret_cast<HANDLE>(duplicate.get()), duplicate_result,
+                   sizeof(duplicate_result), &read, nullptr) != FALSE);
+    CHECK(std::memcmp(duplicate_payload, duplicate_result, sizeof(duplicate_payload)) == 0);
+
+    const char received_payload[] = "broker";
+    CHECK(WriteFile(reinterpret_cast<HANDLE>(source_writer.get()), received_payload,
+                    sizeof(received_payload), &written, nullptr) != FALSE);
+    char received_result[sizeof(received_payload)]{};
+    CHECK(ReadFile(reinterpret_cast<HANDLE>(received->handle.get()), received_result,
+                   sizeof(received_result), &read, nullptr) != FALSE);
+    CHECK(std::memcmp(received_payload, received_result, sizeof(received_payload)) == 0);
 #else
-    const char payload[] = "broker";
-    CHECK(::write(static_cast<int>(source_writer.get()), payload, sizeof(payload))
-          == static_cast<ssize_t>(sizeof(payload)));
-    char received_payload[sizeof(payload)]{};
-    CHECK(::read(static_cast<int>(received->handle.get()), received_payload,
-                 sizeof(received_payload)) == static_cast<ssize_t>(sizeof(received_payload)));
-    CHECK(std::memcmp(payload, received_payload, sizeof(payload)) == 0);
+    const char duplicate_payload[] = "duplicate";
+    CHECK(::write(static_cast<int>(source_writer.get()), duplicate_payload,
+                  sizeof(duplicate_payload)) == static_cast<ssize_t>(sizeof(duplicate_payload)));
+    char duplicate_result[sizeof(duplicate_payload)]{};
+    CHECK(::read(static_cast<int>(duplicate.get()), duplicate_result,
+                 sizeof(duplicate_result)) == static_cast<ssize_t>(sizeof(duplicate_result)));
+    CHECK(std::memcmp(duplicate_payload, duplicate_result, sizeof(duplicate_payload)) == 0);
+
+    const char received_payload[] = "broker";
+    CHECK(::write(static_cast<int>(source_writer.get()), received_payload,
+                  sizeof(received_payload)) == static_cast<ssize_t>(sizeof(received_payload)));
+    char received_result[sizeof(received_payload)]{};
+    CHECK(::read(static_cast<int>(received->handle.get()), received_result,
+                 sizeof(received_result)) == static_cast<ssize_t>(sizeof(received_result)));
+    CHECK(std::memcmp(received_payload, received_result, sizeof(received_payload)) == 0);
 #endif
     return EXIT_SUCCESS;
 }
