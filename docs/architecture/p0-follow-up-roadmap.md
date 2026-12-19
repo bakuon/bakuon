@@ -1,7 +1,7 @@
 # P0 后续实施路线
 
 > 状态基线：2026-12-20。本文记录 P0 Async IPC 基础能力验收后的后续实施顺序，是后续任务拆分、进度跟踪和阶段验收的依据。
-> 当前已通过 **P0 Async IPC 基础能力及 P0.1 至 P0.5**；P0.6a/P0.6b 已完成，P0.6c 正在实施。P0.6 完成并经评审前不启动 P1。
+> 当前已通过 **P0 Async IPC 基础能力及 P0.1 至 P0.5**；P0.6a/P0.6b/P0.6c 已完成，P0.6d 正在实施。P0.6 完成并经评审前不启动 P1。
 
 ## 总体顺序
 
@@ -180,7 +180,7 @@ P0.6a 的设计边界记录于 [ADR 0012](../adr/0012-shared-memory-segment-abi.
 - 修复 Linux Clang 的 libatomic 传递依赖和 macOS POSIX 共享内存名称长度问题。
 - PR #25（分支 ai/p0.6b-restore-omitted-files-20261220）已合并至 editor；项目负责人确认 Linux GCC、Linux Clang、Windows MSVC、macOS Apple Clang 四平台 CI 全部构建与测试通过。
 
-### P0.6c — Resource Identity, Owner, Permission and Lease（实施中）
+### P0.6c — Resource Identity, Owner, Permission and Lease（已完成）
 
 设计边界记录于 [ADR 0015](../adr/0015-cpu-resource-identity-permissions-and-leases.md)。
 
@@ -198,6 +198,22 @@ P0.6a 的设计边界记录于 [ADR 0012](../adr/0012-shared-memory-segment-abi.
 - Owner-only publish/grant/revoke/retire 有测试。
 - 权限不足、未发布、Retiring 资源拒绝 Acquire。
 - Lease RAII、并发 Acquire/Release、多消费者 Retiring 行为有测试。
+- Linux GCC、Linux Clang、Windows MSVC、macOS Apple Clang CI 全部通过。
+
+### P0.6d — Native Handle RAII and Handle Broker（实施中）
+
+设计边界记录于 [ADR 0016](../adr/0016-native-handle-raii-and-broker.md)。
+
+- NativeHandle 作为 move-only RAII 所有者；平台实现只在 Platform 模块内关闭 OS 对象。
+- HandleBroker 支持本地 Duplicate；Linux/macOS 使用 Unix Domain Socket SCM_RIGHTS；Windows 使用 DuplicateHandle 将句柄复制到目标进程，再通过已建立的 Named Pipe 发送远端句柄值。
+- 传输元数据携带 Resource ID、Generation、Handle Kind 和 Access Mask；不把原生句柄整数写入 Protobuf。
+- 调用方必须先持有 Export 权限的活动 ResourceLease；接收方必须按 pending acquire 校验资源身份和访问范围。
+- 当前切片不做 Owner crash recovery、活跃句柄撤销或跨 Supervisor 持久化。
+
+验收标准：
+- NativeHandle 移动/关闭和本地 Duplicate 有测试。
+- POSIX SCM_RIGHTS 传递后接收端可独立使用句柄。
+- Windows DuplicateHandle 目标进程传递与失败清理有测试。
 - Linux GCC、Linux Clang、Windows MSVC、macOS Apple Clang CI 全部通过。
 
 **前置条件：** P0.1 至 P0.5 已完成并通过对应验收。
@@ -228,7 +244,7 @@ P0.6a 的设计边界记录于 [ADR 0012](../adr/0012-shared-memory-segment-abi.
 - [x] P0.3 Automatic Reconnect & Restart Policy（项目负责人确认 P0.3d 四平台 CI 全部通过并合入 editor）
 - [x] P0.4 Dynamic Worker Membership（已合入 editor；macOS 回归由 P0.5 修复并通过四平台 CI）
 - [x] P0.5 Cross-platform Lifecycle Validation（PR #20；四平台 CI run 50072092149 全部成功）
-- [ ] P0.6 CPU Shared Memory & Resource Registry（实施中；P0.6a/P0.6b 已完成并通过四平台 CI；P0.6c 正在实现，PR #26 待 CI/评审）
+- [ ] P0.6 CPU Shared Memory & Resource Registry（实施中；P0.6a/P0.6b/P0.6c 已合并并通过四平台 CI；P0.6d 正在实施）
 - [ ] P1 图形与数据面：在 P0 后续路线完成并经评审前不启动。
 
 注意：勾选状态代表项目阶段验收状态，不代表某个代码分支中存在相关接口或部分实现。每次阶段状态变更都必须附上对应 PR/commit、实际构建命令、测试结果和未解决限制。

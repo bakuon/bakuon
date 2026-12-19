@@ -1,0 +1,50 @@
+#pragma once
+
+#include <bakuon/platform/native_handle.hpp>
+
+#include <cstdint>
+#include <optional>
+
+namespace bakuon::platform {
+
+enum class HandleBrokerError : std::uint8_t {
+    None,
+    InvalidHandle,
+    InvalidMetadata,
+    DuplicateFailed,
+    TransferFailed,
+    ReceiveFailed,
+    Unsupported
+};
+
+struct HandleTransferMetadata final {
+    std::uint64_t resource_id{};
+    std::uint64_t generation{};
+    std::uint32_t handle_kind{};
+    std::uint32_t access_mask{};
+};
+
+struct ReceivedNativeHandle final {
+    NativeHandle handle;
+    HandleTransferMetadata metadata;
+};
+
+class HandleBroker final {
+public:
+    [[nodiscard]] static NativeHandle duplicate(
+        const NativeHandle& source, HandleBrokerError& error) noexcept;
+
+    [[nodiscard]] static bool send(
+        const NativeHandle& transport,
+        const NativeHandle& source,
+        const NativeHandle& target_process,
+        const HandleTransferMetadata& metadata,
+        HandleBrokerError& error) noexcept;
+
+    [[nodiscard]] static std::optional<ReceivedNativeHandle> receive(
+        const NativeHandle& transport, HandleBrokerError& error) noexcept;
+};
+
+[[nodiscard]] const char* to_string(HandleBrokerError error) noexcept;
+
+} // namespace bakuon::platform

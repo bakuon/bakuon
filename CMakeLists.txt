@@ -65,6 +65,8 @@ add_library(
     src/platform/endpoint.cpp
     src/platform/platform.cpp
     src/platform/process.cpp
+    src/platform/native_handle.cpp
+    src/platform/handle_broker.cpp
     src/platform/shared_memory.cpp
 )
 add_library(bakuon::platform ALIAS bakuon_platform)
@@ -232,6 +234,11 @@ if(BAKUON_BUILD_TESTS)
     target_link_libraries(bakuon-resource-registry-tests PRIVATE bakuon::resource bakuon::warnings)
     add_test(NAME bakuon.resource.registry COMMAND bakuon-resource-registry-tests)
     set_tests_properties(bakuon.resource.registry PROPERTIES TIMEOUT 15)
+
+    add_executable(bakuon-handle-broker-tests tests/unit/test_handle_broker.cpp)
+    target_link_libraries(bakuon-handle-broker-tests PRIVATE bakuon::platform bakuon::warnings)
+    add_test(NAME bakuon.platform.handle_broker COMMAND bakuon-handle-broker-tests)
+    set_tests_properties(bakuon.platform.handle_broker PROPERTIES TIMEOUT 15)
 
     add_executable(bakuon-memory-data-plane-integration
                    tests/integration/test_shared_memory_data_plane.cpp)
