@@ -1,6 +1,6 @@
 # P0 后续实施路线
 
-> 状态基线：2026-12-17。本文记录 P0 Async IPC 基础能力验收后的后续实施顺序，是后续任务拆分、进度跟踪和阶段验收的依据。
+> 状态基线：2026-12-18。本文记录 P0 Async IPC 基础能力验收后的后续实施顺序，是后续任务拆分、进度跟踪和阶段验收的依据。
 > 当前已通过 **P0 Async IPC 基础能力及 P0.1 至 P0.5**，不代表 P0 全部完成，也不代表可以进入 P1。除非后续 ADR 或明确评审更新本路线，不得跳过依赖顺序直接推进后续阶段。
 
 ## 总体顺序
@@ -160,6 +160,30 @@
 
 P0.6a 的设计边界记录于 [ADR 0012](../adr/0012-shared-memory-segment-abi.md)。CPU 共享内存与 GPU Resource Sharing 保持分离；本阶段不实现 GPU Handle 或 RHI。
 
+### P0.6a — Segment ABI（已合并，平台验证有待补齐）
+
+- PR #21 已合并至 editor，合并提交为 `f4b67de381f5aa2902a6d915e06267ec4717bc18`。
+- 项目负责人确认 Linux GCC、Linux Clang、Windows MSVC 通过。
+- macOS Apple Clang job 被 GitHub Actions 内部中断；记录为 **Interrupted / Not Verified**，不得记为通过或代码失败。后续平台验收需补跑 macOS。
+- ABI 和 offset 校验边界记录于 ADR 0012。
+
+### P0.6b — Fixed Buffer Pool and Bounded Queues（实施中）
+
+设计边界记录于 [ADR 0013](../adr/0013-fixed-buffer-pool-and-shared-queues.md)。
+
+- Fixed Buffer Pool 使用固定容量 Slot 和显式状态机：Free -> Writing -> Ready -> Reading -> Free。
+- BufferWriteLease / BufferReadLease 为 move-only RAII 进程内视图；共享区仅保存固定布局元数据、Offset、Length 和 Generation。
+- SPSC Ring 只承载 BufferDescriptor；MPSC Event Queue 只承载固定大小 MemoryEvent。
+- 64-bit atomic_ref 必须编译期 lock-free，并在 create/open 时运行时检查；跨进程语义必须由多进程测试验证。
+- 当前队列 API 是非阻塞 try_push/try_pop，Full/Empty 显式返回；不覆盖未消费元素，不实现 Block、DropOldest、LatestOnly。进程共享等待/唤醒与策略化背压需后续 ADR/切片实现。
+- Owner/Permission、多消费者 Lease、进程崩溃回收、MPSC producer reservation crash recovery 均不属于本切片。
+
+**跨平台 CI 回归（run 50221614656）：**
+- Linux GCC、Windows MSVC：Build 与 CTest 全部通过。
+- Linux Clang：链接阶段缺少 __atomic_is_lock_free 对应的 libatomic 传递依赖。
+- macOS Apple Clang：Build 通过；共享内存创建测试失败，POSIX 共享内存名称长度超出 macOS 限制。
+- 修复方案见 [ADR 0014](../adr/0014-posix-shared-memory-naming.md)；修复后的四平台 CI 仍待验证。
+
 **前置条件：** P0.1 至 P0.5 已完成并通过对应验收。
 
 **目标：** 建立跨进程 CPU Data Plane 和资源生命周期管理基础。
@@ -188,7 +212,7 @@ P0.6a 的设计边界记录于 [ADR 0012](../adr/0012-shared-memory-segment-abi.
 - [x] P0.3 Automatic Reconnect & Restart Policy（项目负责人确认 P0.3d 四平台 CI 全部通过并合入 editor）
 - [x] P0.4 Dynamic Worker Membership（已合入 editor；macOS 回归由 P0.5 修复并通过四平台 CI）
 - [x] P0.5 Cross-platform Lifecycle Validation（PR #20；四平台 CI run 50072092149 全部成功）
-- [ ] P0.6 CPU Shared Memory & Resource Registry（实施中）
+- [ ] P0.6 CPU Shared Memory & Resource Registry（实施中；P0.6a PR #21 已合并，macOS CI 内部中断待补验；P0.6b 正在实现）
 - [ ] P1 图形与数据面：在 P0 后续路线完成并经评审前不启动。
 
 注意：勾选状态代表项目阶段验收状态，不代表某个代码分支中存在相关接口或部分实现。每次阶段状态变更都必须附上对应 PR/commit、实际构建命令、测试结果和未解决限制。
