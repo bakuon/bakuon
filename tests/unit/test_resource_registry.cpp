@@ -107,6 +107,60 @@ int main() {
     snapshot = registry.inspect(*concurrent_id);
     CHECK(snapshot->active_leases == 0U);
     CHECK(registry.retire(*concurrent_id, "owner-process", error));
-    std::cout << "Resource registry unit checks passed\n";
+
+    const ResourceCreateInfo consumer_resource_info{
+        ResourceKind::CpuBuffer, 31U, 8192U, 2048U, "resource-owner", "consumer-recovery"};
+    const auto consumer_resource = registry.create(consumer_resource_info, error);
+    CHECK(consumer_resource.has_value());
+    CHECK(registry.publish(*consumer_resource, "resource-owner", error));
+    CHECK(registry.grant(*consumer_resource, "resource-owner", "dead-worker", Permission::Read, error));
+    CHECK(registry.grant(*consumer_resource, "resource-owner", "live-worker", Permission::Read, error));
+    auto dead_consumer_lease = registry.acquire(*consumer_resource, "dead-worker", Permission::Read, error);
+    auto live_consumer_lease = registry.acquire(*consumer_resource, "live-worker", Permission::Read, error);
+    CHECK(dead_consumer_lease.has_value());
+    CHECK(live_consumer_lease.has_value());
+
+    const ResourceCreateInfo owned_resource_info{
+        ResourceKind::CpuFrame, 32U, 12288U, 4096U, "dead-owner", "owner-recovery"};
+    const auto owned_resource = registry.create(owned_resource_info, error);
+    CHECK(owned_resource.has_value());
+    CHECK(registry.publish(*owned_resource, "dead-owner", error));
+    CHECK(registry.grant(*owned_resource, "dead-owner", "live-worker", Permission::Read, error));
+    auto surviving_owner_resource_lease =
+        registry.acquire(*owned_resource, "live-worker", Permission::Read, error);
+    CHECK(surviving_owner_resource_lease.has_value());
+
+    const auto consumer_recovery = registry.recover_process("dead-worker");
+    CHECK(consumer_recovery.reclaimed_leases == 1U);
+    CHECK(consumer_recovery.retired_resources == 0U);
+    CHECK(consumer_recovery.removed_grants == 2U);
+    CHECK(!static_cast<bool>(*dead_consumer_lease));
+    CHECK(!dead_consumer_lease->begin_use());
+    CHECK(static_cast<bool>(*live_consumer_lease));
+    snapshot = registry.inspect(*consumer_resource);
+    CHECK(snapshot.has_value());
+    CHECK(snapshot->state == ResourceState::Published);
+    CHECK(snapshot->active_leases == 1U);
+    CHECK(!registry.acquire(*consumer_resource, "dead-worker", Permission::Read, error).has_value());
+    CHECK(error == ResourceError::PermissionDenied);
+
+    const auto owner_recovery = registry.recover_process("dead-owner");
+    CHECK(owner_recovery.reclaimed_leases == 0U);
+    CHECK(owner_recovery.retired_resources == 1U);
+    CHECK(snapshot = registry.inspect(*owned_resource));
+    CHECK(snapshot->state == ResourceState::Retiring);
+    CHECK(snapshot->active_leases == 1U);
+    CHECK(static_cast<bool>(*surviving_owner_resource_lease));
+    surviving_owner_resource_lease->release();
+    snapshot = registry.inspect(*owned_resource);
+    CHECK(snapshot->state == ResourceState::Destroyed);
+
+    const auto repeated_recovery = registry.recover_process("dead-owner");
+    CHECK(repeated_recovery.reclaimed_leases == 0U);
+    CHECK(repeated_recovery.retired_resources == 0U);
+    CHECK(repeated_recovery.removed_grants == 0U);
+    live_consumer_lease->release();
+    CHECK(registry.retire(*consumer_resource, "resource-owner", error));
+    std::cout << "Resource registry unit checks passed\\n";
     return EXIT_SUCCESS;
 }
