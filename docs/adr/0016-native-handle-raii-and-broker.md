@@ -24,15 +24,15 @@ The existing `NativeHandle` is move-only but its platform ownership contract is 
 - `HandleBroker::duplicate` creates an independently owned local duplicate. The caller receives a new RAII owner; the source remains valid.
 - Transfer metadata includes Resource ID, Generation, handle kind and access mask. Resource ID and Generation must both be non-zero; kind and access mask must be specified.
 - Linux/macOS send one descriptor through a connected Unix-domain socket using `SCM_RIGHTS`; the receiver adopts the received descriptor into `NativeHandle`.
-- Windows duplicates the source handle into the target process with `DuplicateHandle`, then sends the remote handle value in a fixed-size control record over the already-established named-pipe channel. The receiver adopts that value. The target process handle is borrowed for the duration of the call and is never closed by the broker.
+- Windows duplicates the source handle into the target process with `DuplicateHandle`, then sends the remote handle value in a fixed-size control record over a dedicated, already-connected synchronous named-pipe sideband channel. The broker does not consume the asynchronous LocalChannel stream. The receiver adopts that value. The target process handle is borrowed for the duration of the call and is never closed by the broker.
 - Handle transport is separate from ordinary Protobuf payload fields. The descriptor metadata is a fixed-width local transport record, not a shared-memory object ABI or a replacement for authenticated control-plane authorization.
 
 ### 3. Authority and security boundary
 
-- The caller must hold an active ResourceLease with Export permission before asking the broker to transfer a resource handle. The broker validates metadata shape but does not replace ResourceRegistry authorization.
+- The caller must hold an active ResourceLease with Export permission before asking the broker to transfer a resource handle. The low-level Platform broker does not own ResourceRegistry and therefore treats this as a caller precondition; the Supervisor/Resource layer is responsible for checking that the lease is live, has Export permission, and matches the Resource ID/Generation in the metadata.
 - The control channel must already authenticate Runtime/Process Instance identity. The receiver must validate Resource ID, Generation, expected handle kind and requested access against its pending acquisition before using the handle.
 - The broker does not serialize pointers, C++ objects, or OS handles as Protobuf integer fields.
-- Handle access is not widened during duplication; platform duplication uses same-access semantics.
+- Duplication preserves the source handle's OS access rights (`DUPLICATE_SAME_ACCESS` on Windows and the existing open-file description on POSIX). The broker does not reduce rights; callers must create the source handle with the minimum required OS access. `access_mask` is an authorization descriptor checked by the receiving control-plane flow, not an OS-level rights-reduction mechanism.
 
 ### 4. Failure behavior
 
