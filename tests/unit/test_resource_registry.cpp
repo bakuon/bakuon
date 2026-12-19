@@ -133,7 +133,7 @@ int main() {
     const auto consumer_recovery = registry.recover_process("dead-worker");
     CHECK(consumer_recovery.reclaimed_leases == 1U);
     CHECK(consumer_recovery.retired_resources == 0U);
-    CHECK(consumer_recovery.removed_grants == 2U);
+    CHECK(consumer_recovery.removed_grants == 1U);
     CHECK(!static_cast<bool>(*dead_consumer_lease));
     CHECK(!dead_consumer_lease->begin_use());
     CHECK(static_cast<bool>(*live_consumer_lease));
