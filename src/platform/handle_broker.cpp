@@ -6,6 +6,7 @@
 #include <cstring>
 #include <limits>
 #include <utility>
+#include <type_traits>
 
 #if defined(_WIN32)
 #    define NOMINMAX
@@ -195,7 +196,7 @@ bool HandleBroker::send(
     static_cast<void>(target_process);
     const auto header = make_wire_header(metadata);
     iovec vector{const_cast<WireHeader*>(&header), sizeof(header)};
-    std::array<std::byte, CMSG_SPACE(sizeof(int))> control{};
+    alignas(cmsghdr) std::array<std::byte, CMSG_SPACE(sizeof(int))> control{};
     msghdr message{};
     message.msg_iov = &vector;
     message.msg_iovlen = 1U;
@@ -207,7 +208,10 @@ bool HandleBroker::send(
     ancillary->cmsg_len = CMSG_LEN(sizeof(int));
     const int descriptor = static_cast<int>(source.get());
     std::memcpy(CMSG_DATA(ancillary), &descriptor, sizeof(descriptor));
-    const auto count = ::sendmsg(static_cast<int>(transport.get()), &message, MSG_NOSIGNAL);
+    ssize_t count{};
+    do {
+        count = ::sendmsg(static_cast<int>(transport.get()), &message, MSG_NOSIGNAL);
+    } while (count < 0 && errno == EINTR);
     if (count <= 0) {
         error = HandleBrokerError::TransferFailed;
         return false;
@@ -254,7 +258,10 @@ std::optional<ReceivedNativeHandle> HandleBroker::receive(
     message.msg_iovlen = 1U;
     message.msg_control = control.data();
     message.msg_controllen = control.size();
-    const auto count = ::recvmsg(static_cast<int>(transport.get()), &message, 0);
+    ssize_t count{};
+    do {
+        count = ::recvmsg(static_cast<int>(transport.get()), &message, 0);
+    } while (count < 0 && errno == EINTR);
     const auto* const ancillary = CMSG_FIRSTHDR(&message);
     int descriptor{-1};
     if (ancillary != nullptr && ancillary->cmsg_level == SOL_SOCKET
