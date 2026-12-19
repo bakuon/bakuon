@@ -196,7 +196,7 @@ bool HandleBroker::send(
     static_cast<void>(target_process);
     const auto header = make_wire_header(metadata);
     iovec vector{const_cast<WireHeader*>(&header), sizeof(header)};
-    alignas(cmsghdr) alignas(cmsghdr) std::array<std::byte, CMSG_SPACE(sizeof(int))> control{};
+    alignas(cmsghdr) std::array<std::byte, CMSG_SPACE(sizeof(int))> control{};
     msghdr message{};
     message.msg_iov = &vector;
     message.msg_iovlen = 1U;
@@ -208,6 +208,14 @@ bool HandleBroker::send(
     ancillary->cmsg_len = CMSG_LEN(sizeof(int));
     const int descriptor = static_cast<int>(source.get());
     std::memcpy(CMSG_DATA(ancillary), &descriptor, sizeof(descriptor));
+#if defined(SO_NOSIGPIPE)
+    const int no_sigpipe = 1;
+    if (::setsockopt(static_cast<int>(transport.get()), SOL_SOCKET, SO_NOSIGPIPE,
+                     &no_sigpipe, sizeof(no_sigpipe)) != 0) {
+        error = HandleBrokerError::TransferFailed;
+        return false;
+    }
+#endif
     ssize_t count{};
     do {
         count = ::sendmsg(static_cast<int>(transport.get()), &message, MSG_NOSIGNAL);
