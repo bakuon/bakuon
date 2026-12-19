@@ -196,7 +196,7 @@ bool HandleBroker::send(
     static_cast<void>(target_process);
     const auto header = make_wire_header(metadata);
     iovec vector{const_cast<WireHeader*>(&header), sizeof(header)};
-    alignas(cmsghdr) std::array<std::byte, CMSG_SPACE(sizeof(int))> control{};
+    alignas(cmsghdr) alignas(cmsghdr) std::array<std::byte, CMSG_SPACE(sizeof(int))> control{};
     msghdr message{};
     message.msg_iov = &vector;
     message.msg_iovlen = 1U;
@@ -251,7 +251,7 @@ std::optional<ReceivedNativeHandle> HandleBroker::receive(
     NativeHandle received{static_cast<std::intptr_t>(
         static_cast<std::uintptr_t>(header.remote_handle))};
 #else
-    std::array<std::byte, CMSG_SPACE(sizeof(int))> control{};
+    alignas(cmsghdr) std::array<std::byte, CMSG_SPACE(sizeof(int))> control{};
     iovec vector{&header, sizeof(header)};
     msghdr message{};
     message.msg_iov = &vector;
