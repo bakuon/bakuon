@@ -13,7 +13,7 @@ The Supervisor already observes process exit and reaps the child Process. Recove
 
 ## Decisions
 
-1. Add an idempotent Supervisor-authorized `ResourceRegistry::recover_process(ProcessInstanceId)` operation. The caller is responsible for invoking it only after the corresponding process has been confirmed dead and reaped.
+1. Add an idempotent `ResourceRegistry::recover_process(ProcessInstanceId)` operation. The registry is intended to be owned by the Supervisor; the recovery call site is Supervisor-only by ownership convention (the public API itself is not an authorization boundary). The caller must invoke it only after the corresponding process has been confirmed dead and reaped.
 2. Recovery removes grants addressed to the dead process and forcibly removes only leases whose principal is that process.
 3. Resources owned by the dead process transition to Retiring. No new lease can be acquired after this transition.
 4. Leases held by other live principals are preserved. An owner-dead resource remains Retiring until its last surviving lease is released, then becomes Destroyed and may be reused only with an incremented generation.
