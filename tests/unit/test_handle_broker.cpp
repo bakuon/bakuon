@@ -4,6 +4,7 @@
 #include <cstring>
 #include <iostream>
 #include <utility>
+#include <string>
 
 #if defined(_WIN32)
 #    define NOMINMAX
@@ -21,10 +22,19 @@ int main()
 #if defined(_WIN32)
     HANDLE source_read{};
     HANDLE source_write{};
-    HANDLE transport_read{};
-    HANDLE transport_write{};
     CHECK(CreatePipe(&source_read, &source_write, nullptr, 0) != FALSE);
-    CHECK(CreatePipe(&transport_read, &transport_write, nullptr, 0) != FALSE);
+    const std::string pipe_name =
+        std::string{"\\\\.\\pipe\\bakuon-handle-broker-"}
+        + std::to_string(GetCurrentProcessId());
+    HANDLE transport_write = CreateNamedPipeA(
+        pipe_name.c_str(), PIPE_ACCESS_DUPLEX, PIPE_TYPE_BYTE | PIPE_READMODE_BYTE | PIPE_WAIT,
+        1, 4096, 4096, 0, nullptr);
+    CHECK(transport_write != INVALID_HANDLE_VALUE);
+    HANDLE transport_read = CreateFileA(
+        pipe_name.c_str(), GENERIC_READ | GENERIC_WRITE, 0, nullptr, OPEN_EXISTING, 0, nullptr);
+    CHECK(transport_read != INVALID_HANDLE_VALUE);
+    const BOOL connected = ConnectNamedPipe(transport_write, nullptr);
+    CHECK(connected != FALSE || GetLastError() == ERROR_PIPE_CONNECTED);
     const auto process = OpenProcess(PROCESS_DUP_HANDLE, FALSE, GetCurrentProcessId());
     CHECK(process != nullptr);
     bakuon::platform::NativeHandle source{reinterpret_cast<std::intptr_t>(source_read)};
