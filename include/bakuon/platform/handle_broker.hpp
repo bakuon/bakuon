@@ -34,6 +34,8 @@ public:
     [[nodiscard]] static NativeHandle duplicate(
         const NativeHandle& source, HandleBrokerError& error) noexcept;
 
+    // The caller must validate an active Export lease and matching ResourceId/Generation.
+    // transport and target_process are borrowed for this call; source remains caller-owned.
     [[nodiscard]] static bool send(
         const NativeHandle& transport,
         const NativeHandle& source,
