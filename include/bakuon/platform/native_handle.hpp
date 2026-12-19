@@ -4,7 +4,7 @@
 
 namespace bakuon::platform {
 
-// Owns one OS handle. It is move-only; invalid is nullptr on Windows and -1 on POSIX.
+// Owns one OS handle. It is move-only; INVALID_HANDLE_VALUE/nullptr or -1 represent invalid values.
 class NativeHandle final
 {
 public:
