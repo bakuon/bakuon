@@ -161,6 +161,6 @@ int main() {
     CHECK(repeated_recovery.removed_grants == 0U);
     live_consumer_lease->release();
     CHECK(registry.retire(*consumer_resource, "resource-owner", error));
-    std::cout << "Resource registry unit checks passed\\n";
+    std::cout << "Resource registry unit checks passed\n";
     return EXIT_SUCCESS;
 }
