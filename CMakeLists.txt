@@ -82,6 +82,14 @@ target_include_directories(
 )
 target_link_libraries(bakuon_memory PUBLIC bakuon::platform PRIVATE bakuon::warnings)
 
+add_library(bakuon_resource src/resource/resource_registry.cpp)
+add_library(bakuon::resource ALIAS bakuon_resource)
+target_include_directories(
+    bakuon_resource
+    PUBLIC $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include> $<INSTALL_INTERFACE:include>
+)
+target_link_libraries(bakuon_resource PUBLIC Threads::Threads PRIVATE bakuon::warnings)
+
 if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
     target_link_libraries(bakuon_memory PUBLIC atomic)
 endif()
@@ -220,6 +228,11 @@ if(BAKUON_BUILD_TESTS)
     add_test(NAME bakuon.memory.data_plane.unit COMMAND bakuon-memory-data-plane-tests)
     set_tests_properties(bakuon.memory.data_plane.unit PROPERTIES TIMEOUT 15)
 
+    add_executable(bakuon-resource-registry-tests tests/unit/test_resource_registry.cpp)
+    target_link_libraries(bakuon-resource-registry-tests PRIVATE bakuon::resource bakuon::warnings)
+    add_test(NAME bakuon.resource.registry COMMAND bakuon-resource-registry-tests)
+    set_tests_properties(bakuon.resource.registry PROPERTIES TIMEOUT 15)
+
     add_executable(bakuon-memory-data-plane-integration
                    tests/integration/test_shared_memory_data_plane.cpp)
     target_link_libraries(
@@ -261,5 +274,5 @@ if(BAKUON_BUILD_TESTS)
     set_tests_properties(bakuon.control.integration PROPERTIES TIMEOUT 30)
 endif()
 
-install(TARGETS bakuon_core bakuon_platform bakuon_memory bakuon-cli)
+install(TARGETS bakuon_core bakuon_platform bakuon_memory bakuon_resource bakuon-cli)
 install(DIRECTORY include/ DESTINATION include)

@@ -1,243 +1,96 @@
 # P0 后续实施路线
 
-> 状态基线：2026-12-18。本文记录 P0 Async IPC 基础能力验收后的后续实施顺序，是后续任务拆分、进度跟踪和阶段验收的依据。
-> 当前已通过 **P0 Async IPC 基础能力及 P0.1 至 P0.5**，不代表 P0 全部完成，也不代表可以进入 P1。除非后续 ADR 或明确评审更新本路线，不得跳过依赖顺序直接推进后续阶段。
+> 状态基线：2026-12-20。本文记录 P0 Async IPC 基础能力验收后的后续实施顺序，是后续任务拆分、进度跟踪和阶段验收的依据。
+> 当前已通过 **P0.1 至 P0.5**；P0.6 CPU 数据面仍按垂直切片推进。在 P0.6 完成并经评审前，不启动 P1。
 
 ## 总体顺序
 
 | 顺序 | 阶段 | 状态 | 主要目标 |
 |---|---|---|---|
 | P0.1 | Async IPC Reliability & Stress Testing | Accepted | 补齐异步 IPC 并发、故障注入和生命周期压力验证 |
-| P0.2 | Supervisor Control Strand & Worker Identity | Accepted | 建立串行化生命周期控制和稳定 Worker 身份/代际隔离 |
+| P0.2 | Supervisor Control Strand & Worker identity | Accepted | 建立串行化生命周期控制和稳定 Worker 身份/代际隔离 |
 | P0.3 | Automatic Reconnect & Restart Policy | Accepted | 实现连接恢复、进程重启、退避和重启预算 |
 | P0.4 | Dynamic Worker Membership | Accepted | 支持 Worker 动态加入、Drain、移除和优雅/强制停止 |
 | P0.5 | Cross-platform Lifecycle Validation | Accepted | 完成 Windows/Linux/macOS 生命周期验证与平台问题闭环 |
 | P0.6 | CPU Shared Memory & Resource Registry | In Progress | 建设 CPU 数据面、Lease/Owner/Generation 和崩溃回收 |
 
-## P0.1 — Async IPC Reliability & Stress Testing
-
-**目标：** 在引入更复杂的 Supervisor 恢复策略之前，证明现有 Async IPC 在竞争条件和故障路径下可靠。
-
-工作项：
-- 增加专用 Heartbeat timeout fault-injection 测试。
-- 覆盖 Request timeout、Cancel、Disconnect、Channel Close、Supervisor shutdown 的并发交错。
-- 压测 pending request 的 exactly-once completion，验证不会重复完成、遗漏完成或永久挂起。
-- 覆盖 write queue drain、partial write failure、close 和 shutdown 之间的竞态。
-- 建立可控 Fake Stream / Timer 或等效确定性测试设施，避免依赖脆弱的真实时间延迟。
-- 将测试纳入可重复执行的单元/集成测试目标。
-- 同步修正过时文档：README 当前实现状态、Async IPC 验收矩阵及后续缺口必须与实际代码和测试一致。
-
-验收标准：
-- 并发与故障注入测试可重复运行。
-- 每个请求的完成回调最多触发一次；所有已接纳请求在终止路径上都有明确结果。
-- 无死锁、永久等待、use-after-free、数据竞争或未解释的 sanitizer 报告。
-- 测试覆盖 timeout/cancel/disconnect/close/shutdown 交错，而非只覆盖各自独立路径。
-- 文档中的 Done/Implemented 状态有实际测试证据支撑。
-
-## P0.2 — Supervisor Control Strand & Worker Identity
-
-**当前状态：** Accepted。项目负责人确认分支 `ai/p0.2-control-strand-worker-identity-20261217` 已完成全平台 CI 并合入 `editor`。
-
-**目标：** 在自动重连和重启之前，先统一生命周期状态变更入口并建立可防止陈旧消息污染的新身份模型。
-
-工作项：
-- 明确 Supervisor Worker 生命周期状态机及合法状态迁移。
-- 引入稳定 WorkerId 与单调递增 Generation。
-- 通过 Control Strand（或 ADR 认可的等效串行执行上下文）串行化 Supervisor 生命周期状态变更。
-- Handshake 校验 Runtime Instance ID、WorkerId、Generation。
-- 所有异步完成、Session 事件和 Worker 消息都校验 Generation；拒绝旧 Generation 的迟到事件。
-- 明确 Process、Session、Channel 的所有权、关闭顺序和并发访问规则。
-
-验收标准：
-- Worker 重建或替换后，旧 Generation 的消息/回调不能改变当前 Worker 状态。
-- 生命周期状态变更具有单一、可审查的串行化入口。
-- Worker 身份不依赖 PID 单独判定，能够处理 PID 复用。
-- 状态机迁移和 stale-generation rejection 均有单元及集成测试。
-
-## P0.3 — Automatic Reconnect & Restart Policy
-
-**当前状态：** Accepted。P0.3a 至 P0.3d 已由项目负责人确认四平台 CI 通过并合入 editor。
-
-**目标：** 在稳定身份和生命周期控制模型上实现有界、可诊断的恢复策略。
-
-### P0.3a — Restart Policy Primitive（已验收）
-
-- 新增 `RestartPolicy` 值类型，提供 capped exponential backoff、bounded jitter 和 rolling restart budget。
-- 配置通过工厂方法验证，无效参数返回 `std::nullopt`。
-- 单元测试覆盖退避增长与封顶、backoff reset、滚动窗口预算耗尽/过期和 jitter 边界。
-- 设计边界记录于 [ADR 0009](../adr/0009-worker-reconnect-and-restart-policy.md)。
-- 本切片不代表 Supervisor 已具备自动恢复能力。
-
-### P0.3b — Same-process IPC Reconnect（已验收）
-
-- Worker 在控制通道断开后，在有界窗口内重试连接并重新执行握手。
-- Supervisor 复用已注册 Worker 的监听端点，验证 Runtime Instance ID、WorkerId、Generation、ProcessInstanceId 和 Worker role。
-- 重连成功后保持 PID、ProcessInstanceId、WorkerId 和 Generation 不变。
-- POSIX Listener 可重复 accept；Windows Named Pipe Listener 在每次 accept 后重新创建下一实例。
-- 使用 channel epoch 丢弃旧连接的迟到回调；旧连接上的 pending request 以失败结束，不自动重放。
-- 集成测试覆盖同一 Listener 连续接受连接，以及 Worker 首次 Ping 期间断开后恢复 Ready 并保持身份不变。
-
-### P0.3c — Process Monitoring & Replacement（已验收）
-
-- 生命周期监控线程检查 Worker 进程退出，不依赖 IPC 断开事件作为唯一信号。
-- 进程退出后在生命周期路径完成 wait/reap，关闭旧 Channel 并进入 Exited。
-- 复用 Worker 监听端点和启动规格，在退避后启动替代进程。
-- 替代进程使用相同 WorkerId、新 Generation 和新的 ProcessInstanceId；旧 Generation 回调不能污染新实例。
-- 使用 RestartPolicy 的 capped exponential backoff、bounded jitter 和 rolling restart budget。
-- 预算耗尽进入 Failed；新增 recover_worker(WorkerId) 显式人工恢复操作。
-- 进程启动握手有界；启动超时会终止并回收未注册进程。
-- 增加进程退出、替换身份、预算耗尽和人工恢复的集成故障注入。
-
-### P0.3d — Recovery Fault-injection Acceptance（已验收）
-
-- 已新增可控故障 Worker：Ping 响应延迟，以及仅在替代进程 Generation 上发送错误握手；Supervisor 测试构建提供按 WorkerId 注入替代进程启动失败的路径。
-- 集成测试覆盖快速连续崩溃与重启预算耗尽、替代进程握手失败收敛到 Failed、旧 Generation 的在途请求在进程替换后失败且不改变新 Generation 状态。
-- 集成测试覆盖多个并发人工恢复请求只能有一个成功、Supervisor stop 与进程退出竞争、单个 Worker 故障期间其他 Worker 继续 Ping。
-- 未知结果 Ping 不自动重放；替代 Worker 保持 Ready，只有显式的新 Ping 才会触发下一次测试故障。
-- RestartPolicy 单元测试覆盖滚动预算耗尽及窗口过期后的重新准入。
-- 验收：项目负责人确认 Linux GCC、Linux Clang、Windows MSVC、macOS Apple Clang 四平台 CI 全部通过并合入 editor。
-
-### 后续工作项
-
-- 完成 P0.3c 跨平台 CI 和代码评审。
-- 完成 P0.3d 故障注入验收。
-- 定义请求在断线期间的语义：区分确定未发送、可能已执行、结果未知；不得盲目重放非幂等请求。
-
-验收标准：
-- Channel 短暂断开与 Worker 进程退出走不同且可观测的恢复路径。
-- 重启次数、退避时间和预算耗尽行为可配置、可测试。
-- 旧 Generation 的请求响应和事件不会被新 Worker 接受。
-- 请求不会因自动恢复而被无条件重复执行。
-- 恢复失败最终收敛到明确状态，不会无限重启。
-
-## P0.4 — Dynamic Worker Membership
-
-**当前状态：** Accepted。P0.4a/P0.4b/P0.4c 已合入 editor；macOS 重复集成测试回归由 P0.5 修复并通过四平台 CI。设计边界记录于 [ADR 0010](../adr/0010-dynamic-worker-membership.md)。
-
-**目标：** 在 Worker 身份、生命周期和恢复策略稳定后，支持运行期间动态增删 Worker。
-
-实现进度：
-- [x] P0.4a：WorkerSpec、WorkerId 查询/Ping、动态启动、Handshake 校验、失败回滚。
-- [x] P0.4b：Draining、在途 Ping/Heartbeat 计数、拒绝新请求、优雅 Shutdown、超时强制终止、Monitor 回收及 Registry 删除。
-- [x] P0.4c：并发 Add/Remove 与故障注入实现已合入 editor；macOS 重复测试回归已由 P0.5 修复并验收。
-
-工作项：
-- 提供 Supervisor 层的 Worker add/remove 操作，例如 add_worker(spec)、remove_worker(id, graceful_timeout)。
-- 定义 Draining 状态及其状态迁移。
-- Drain 期间拒绝新任务/请求，并按策略处理已接纳任务和 pending request。
-- 实现优雅 Shutdown、超时后的强制终止和资源清理。
-- Worker 增删期间保证其他 Worker 不受无关影响。
-- 明确 Worker Registry 并发语义和操作幂等性。
-
-验收标准：
-- 可在 Supervisor 运行期间添加、查询、Drain、移除 Worker。
-- Drain 后不再接纳新工作，已有工作按策略完成或被明确取消。
-- 优雅停止超时后能够安全强制终止并清理 Session/Process 状态。
-- 多 Worker 并行运行时，单个 Worker 增删不会阻塞或破坏其他 Worker。
-
-## P0.5 — Cross-platform Lifecycle Validation
-
-**当前状态：** Accepted。任务范围和验证矩阵记录于 [ADR 0011](../adr/0011-cross-platform-lifecycle-validation.md)。P0.4 macOS 动态 Worker 失败握手后复用 ID 的 Unix socket 回归已修复，并由 PR #20 的四平台 CI 验收通过。
-
-**实施与验收记录：**
-- 为每次动态 Worker 注册分配独立 Unix socket endpoint，避免失败注册的旧 listener 延迟析构时 unlink 后续注册复用的路径。
-- 将失败握手后相同 Worker ID 的注册回滚测试连续执行多次，并继续使用三轮重复 CTest 验证。
-- POSIX Process::terminate(int) 明确标记当前平台不使用的 exit code 参数，消除 Apple Clang 已报告的 unused-parameter warning。
-- 逐项审查 Named Pipe/Unix Domain Socket 的 connect/accept、取消、close、reconnect 和 listener 生命周期；补充平台定向测试。
-- 维护 Linux GCC、Linux Clang、Windows MSVC、macOS Apple Clang 独立结果；Sanitizer 结果单独记录。
-
-**验收状态：** 已通过四平台 CI。PR #20（合并提交 eba11405eb6e2b05c386f069e16979e2d08b83ca）的 Linux GCC、Linux Clang、Windows MSVC、macOS Apple Clang 构建与测试均成功；macOS 重复恢复集成测试通过。CI run：50072092149。
-
 ## P0.6 — CPU Shared Memory & Resource Registry
 
 **当前状态：** In Progress。按以下垂直切片推进：
 
-- P0.6a：Segment Header、ABI Version、创建/打开验证和 Offset/Length/Alignment 边界检查。
+- P0.6a：Segment Header、ABI Version、OS create/open/map 与 Offset/Length/Alignment 边界检查。
 - P0.6b：Fixed Buffer Pool、Slot 状态机、SPSC Ring、MPSC Event Queue。
 - P0.6c：Resource ID/Generation、Owner、Permission、Lease。
 - P0.6d：Native Handle RAII 与 Handle Broker。
 - P0.6e：Owner Crash Recovery、资源回收和多进程压力验收。
 
-P0.6a 的设计边界记录于 [ADR 0012](../adr/0012-shared-memory-segment-abi.md)。CPU 共享内存与 GPU Resource Sharing 保持分离；本阶段不实现 GPU Handle 或 RHI。
+P0.6a/P0.6b 的共享内存 ABI 与队列边界分别记录于 ADR 0012/0013。CPU 共享内存与 GPU Resource Sharing 保持分离；本阶段不实现 GPU Handle 或 RHI。
 
-### P0.6a — Segment ABI（已合并，平台验证有待补齐）
+### P0.6a — Segment ABI（已完成）
 
-- PR #21 已合并至 editor，合并提交为 `f4b67de381f5aa2902a6d915e06267ec4717bc18`。
-- 项目负责人确认 Linux GCC、Linux Clang、Windows MSVC 通过。
-- macOS Apple Clang job 被 GitHub Actions 内部中断；记录为 **Interrupted / Not Verified**，不得记为通过或代码失败。后续平台验收需补跑 macOS。
-- ABI 和 offset 校验边界记录于 ADR 0012。
+- Segment Header 使用固定布局、64-byte 对齐和固定宽度字段。
+- Shared references 仅使用 Offset/Length；不保存绝对地址。
+- Create/Open 验证 Magic、Layout Version、Header Size、Segment Size、Creator Process Instance ID 和元数据偏移。
+- Offset/Length 使用减法式边界检查；验证 alignment 和映射基址对齐。
+- PR #21 已合并至 editor。
 
-### P0.6b — Fixed Buffer Pool and Bounded Queues（实施中）
-
-设计边界记录于 [ADR 0013](../adr/0013-fixed-buffer-pool-and-shared-queues.md)。
+### P0.6b — Fixed Buffer Pool and Bounded Queues（已完成）
 
 - Fixed Buffer Pool 使用固定容量 Slot 和显式状态机：Free -> Writing -> Ready -> Reading -> Free。
-- BufferWriteLease / BufferReadLease 为 move-only RAII 进程内视图；共享区仅保存固定布局元数据、Offset、Length 和 Generation。
+- BufferWriteLease / BufferReadLease 是 move-only RAII 进程内视图；共享区只保存固定布局元数据、Offset、Length 和 Generation。
 - SPSC Ring 只承载 BufferDescriptor；MPSC Event Queue 只承载固定大小 MemoryEvent。
-- 64-bit atomic_ref 必须编译期 lock-free，并在 create/open 时运行时检查；跨进程语义必须由多进程测试验证。
-- 当前队列 API 是非阻塞 try_push/try_pop，Full/Empty 显式返回；不覆盖未消费元素，不实现 Block、DropOldest、LatestOnly。进程共享等待/唤醒与策略化背压需后续 ADR/切片实现。
-- Owner/Permission、多消费者 Lease、进程崩溃回收、MPSC producer reservation crash recovery 均不属于本切片。
+- 队列采用非阻塞 try_push/try_pop，Full/Empty 显式返回；不隐式阻塞或覆盖未消费元素。
+- Linux GCC、Linux Clang、Windows MSVC、macOS Apple Clang 四平台 CI 全部通过；修复包括 Linux libatomic 传递依赖和 POSIX 共享内存逻辑名称压缩。项目负责人确认 P0.6b 已合入 editor。
 
-**跨平台 CI 回归（run 50221614656）：**
-- Linux GCC、Windows MSVC：Build 与 CTest 全部通过。
-- Linux Clang：链接阶段缺少 __atomic_is_lock_free 对应的 libatomic 传递依赖。
-- macOS Apple Clang：Build 通过；共享内存创建测试失败，POSIX 共享内存名称长度超出 macOS 限制。
-- 修复方案见 [ADR 0014](../adr/0014-posix-shared-memory-naming.md)；修复后的四平台 CI 仍待验证。
+### P0.6c — Resource Identity, Owner, Permission and Lease（实施中）
 
-**前置条件：** P0.1 至 P0.5 已完成并通过对应验收。
+设计边界记录于 ADR 0015。
 
-**目标：** 建立跨进程 CPU Data Plane 和资源生命周期管理基础。
-
-工作项：
-- Shared Memory Segment Header、ABI/布局版本和边界验证。
-- Buffer Pool / Fixed Pool 与明确容量、Backpressure。
-- SPSC Ring 与 MPSC Event Queue。
-- Resource ID + Generation、Owner、Permission、Lease。
-- Handle Broker 与平台 Native Handle RAII/传递。
-- Lease revoke/reclaim、Owner crash recovery 和资源清理。
-- 多进程并发、映射地址不同、慢消费者、Pool 耗尽和 Owner 崩溃测试。
+- ResourceId 为 {value, generation}；ID 复用时 generation 单调递增，禁止回绕。
+- Supervisor/control plane 持有权威的进程内 Resource Registry；共享内存 ABI 不新增 STL、指针或普通互斥锁。
+- Resource metadata 记录资源类型、Segment ID、Offset、Length、Owner Process Instance ID 和状态。
+- Owner 隐式拥有 Read/Write/Export；其他 Process Instance ID 只能通过 Owner grant 获得明确权限。
+- Acquire 只允许已 Published 资源，权限必须完整匹配；Lease 为 move-only RAII，支持 Acquired/InUse/Released。
+- Retiring 禁止新 Lease；既有 Lease 释放后资源才进入 Destroyed。Destroyed ID 可复用，但 generation 必须递增。
+- 撤销 Grant 阻止后续 Acquire，不静默使现存 Lease 失效。
+- P0.6c 不实现 Owner death 检测/恢复、跨进程 IPC 注册表协议、Native Handle 和 GPU 同步；这些属于后续切片。
 
 验收标准：
-- 跨进程共享内存只使用固定布局数据、Offset 和 ID，不保存进程本地指针。
-- Offset/Length/Capacity/Generation 均有边界和有效性检查。
-- Buffer Pool 容量有界且 Backpressure 行为可观测。
-- Owner 崩溃后资源不会被过早复用或永久泄漏。
-- Lease、权限、撤销、回收和代际隔离有多进程测试证据。
+- ID 复用与 stale-generation 拒绝有测试。
+- Owner-only publish/grant/revoke/retire 有测试。
+- 权限不足、未发布、Retiring 资源拒绝 Acquire。
+- Lease RAII、并发 Acquire/Release、多消费者 Retiring 行为有测试。
+- Linux GCC、Linux Clang、Windows MSVC、macOS Apple Clang CI 全部通过。
 
-## 当前进度基线
+### P0.6d — Native Handle RAII and Handle Broker（待开始）
 
-- [x] P0 Async IPC 基础能力：用户已确认该基础里程碑通过。
-- [x] P0.1 Async IPC Reliability & Stress Testing：项目负责人确认 P0.2 合并前的完整 CI 矩阵（Linux GCC/Clang、Windows MSVC、macOS Apple Clang）均通过；macOS 线程兼容性问题已随 P0.2 修复。
-- [x] P0.2 Supervisor Control Strand & Worker Identity（项目负责人确认全平台 CI 通过并合入 editor）
-- [x] P0.3 Automatic Reconnect & Restart Policy（项目负责人确认 P0.3d 四平台 CI 全部通过并合入 editor）
-- [x] P0.4 Dynamic Worker Membership（已合入 editor；macOS 回归由 P0.5 修复并通过四平台 CI）
-- [x] P0.5 Cross-platform Lifecycle Validation（PR #20；四平台 CI run 50072092149 全部成功）
-- [ ] P0.6 CPU Shared Memory & Resource Registry（实施中；P0.6a PR #21 已合并，macOS CI 内部中断待补验；P0.6b 正在实现）
-- [ ] P1 图形与数据面：在 P0 后续路线完成并经评审前不启动。
+- 定义平台无关、move-only NativeHandle 及显式 Borrow/Duplicate/Transfer 所有权语义。
+- Windows HANDLE、POSIX FD 等平台实现封装于 Platform 层。
+- Handle Broker 根据 ResourceId/Generation 与 Lease 权限执行导出、复制、传递和关闭责任交接。
+- 不把原生句柄整数作为普通 Protobuf 字段传输。
 
-注意：勾选状态代表项目阶段验收状态，不代表某个代码分支中存在相关接口或部分实现。每次阶段状态变更都必须附上对应 PR/commit、实际构建命令、测试结果和未解决限制。
+### P0.6e — Owner Crash Recovery and Stress Acceptance（待开始）
 
-## 本地构建与 CI 判定策略
-
-1. 如果实现工作环境恢复到具有仓库工作副本、依赖可用且可执行构建/测试的本地容器环境，优先在该环境直接构建验证。
-2. 本地可用构建环境限定为 **Linux + GCC 或 Linux + Clang**。必须记录编译器版本、CMake/Ninja 配置、构建命令、测试命令及实际结果。
-3. 对本地 Linux GCC/Clang 已实际执行并得到的构建/测试结果，可以直接作为本地验证结论；**无需等待 GitHub Actions CI 返回后才判断本地构建状态**。
-4. 本地结果与 GitHub Actions 结果必须分开记录。Linux 本地通过不代表 Windows/macOS 通过，也不替代对应平台验证。
-5. 如果本地容器不可用、依赖未准备好或构建未实际执行，必须明确标注未运行/Blocked，不得推测通过。
-6. CI 仍用于补充平台覆盖和持续集成验证；本策略不是忽略 CI 失败，也不是把 CI 排队状态当作通过。
+- 依据 Process Instance ID 和 Supervisor 进程退出事实识别 Owner 死亡。
+- 未完成写入失效；只回收死亡 Owner 独占 Lease。
+- 不复用仍被存活 Consumer 持有的资源。
+- 为 Lease 超时/撤销、重复退出事件和并发回收定义幂等状态迁移。
+- 增加 Owner crash、多 Consumer、慢消费者、Pool exhaustion、MPSC reservation failure 等多进程压力测试。
+- 所有回收行为必须可诊断；无法证明安全时保留资源或终止 Session，不得冒险复用。
 
 ## 执行与变更规则
 
 - 每个阶段先形成可审查的任务范围、接口影响、测试矩阵和验收标准，再开始实现。
 - 代码变更前同步 editor 最新代码；实现提交到新建分支，不直接提交到 editor 或其他既有分支。
 - 每阶段以最小可构建、可运行、可测试的垂直切片交付。
-- 任何未实际运行的构建/测试必须明确标记；不得将 Stub、Mock 或 TODO 描述为已完成能力。
+- 任何未实际运行的构建/测试必须明确标注；不得将 Stub、Mock 或 TODO 描述为已完成能力。
 - 若实现中发现需要改变本路线、ADR 或依赖关系，先提交设计说明并评审，不得静默跳阶段。
 
 ## 相关文档
 
-- [ADR 0005：异步控制面与 Worker 生命周期](../adr/0005-async-control-plane.md)
-- [ADR 0006：Runtime 并发与线程预算](../adr/0006-runtime-concurrency-and-thread-budget.md)
-- [ADR 0007：P0 Async IPC 生命周期强化](../adr/0007-p0-async-ipc-lifecycle-hardening.md)
-- [P0 Async IPC 验收矩阵](p0-async-ipc-acceptance.md)
-- [AI 工程实施规范](ai-engineering-spec.md)
+- ADR 0005：异步控制面与 Worker 生命周期
+- ADR 0006：Runtime 并发与线程预算
+- ADR 0008：Supervisor Control Strand 与 Worker Identity
+- ADR 0012：Shared Memory Segment ABI
+- ADR 0013：Fixed Buffer Pool and Bounded Queues
+- ADR 0015：CPU Resource Identity, Permissions, and Leases
