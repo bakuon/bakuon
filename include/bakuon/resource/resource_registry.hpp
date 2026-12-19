@@ -58,6 +58,12 @@ struct ResourceSnapshot final {
     std::uint64_t active_leases{};
 };
 
+struct RecoveryReport final {
+    std::size_t reclaimed_leases{};
+    std::size_t retired_resources{};
+    std::size_t removed_grants{};
+};
+
 namespace detail { struct RegistryState; }
 
 class ResourceLease final {
@@ -106,6 +112,7 @@ public:
     [[nodiscard]] std::optional<ResourceLease> acquire(ResourceId id, std::string_view principal_id,
                                                        Permission permissions, ResourceError& error);
     [[nodiscard]] bool retire(ResourceId id, std::string_view owner_process_instance_id, ResourceError& error);
+    [[nodiscard]] RecoveryReport recover_process(std::string_view dead_process_instance_id);
     [[nodiscard]] std::optional<ResourceSnapshot> inspect(ResourceId id) const;
     [[nodiscard]] std::size_t active_resource_count() const;
 
