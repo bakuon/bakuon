@@ -1,7 +1,6 @@
 syntax = "proto3";
 
 package bakuon.protocol.v1;
-
 option optimize_for = SPEED;
 
 message Envelope {
@@ -20,41 +19,63 @@ message Envelope {
     Response response = 22;
     Event event = 23;
     Heartbeat heartbeat = 24;
+    NativeHandleRevokeRequest native_handle_revoke_request = 25;
+    NativeHandleRevokeAck native_handle_revoke_ack = 26;
   }
 }
-
 message Handshake {
   uint32 min_protocol_major = 1;
   uint32 max_protocol_major = 2;
   uint32 min_protocol_minor = 3;
   uint32 max_protocol_minor = 4;
-  string runtime_version    = 5;
+  string runtime_version = 5;
   string role = 6;
   repeated string capabilities = 7;
 }
-
 message Command {
-    enum Kind { UNSPECIFIED = 0; PING = 1; STATUS = 2; SHUTDOWN = 3; ECHO = 4; }
-    string name   = 1;
-    Kind kind     = 2;
-    bytes payload = 3;
+  enum Kind { UNSPECIFIED = 0; PING = 1; STATUS = 2; SHUTDOWN = 3; ECHO = 4; }
+  string name = 1;
+  Kind kind = 2;
+  bytes payload = 3;
 }
-
-message Response
-{
-    enum Code { OK = 0; INVALID_ARGUMENT = 1; UNSUPPORTED = 2; INTERNAL = 3; }
-    Code   code    = 1;
-    string message = 2;
-    bytes  payload = 3;
+message Response {
+  enum Code { OK = 0; INVALID_ARGUMENT = 1; UNSUPPORTED = 2; INTERNAL = 3; }
+  Code code = 1;
+  string message = 2;
+  bytes payload = 3;
 }
-
 message Event {
-    enum Kind { UNSPECIFIED = 0; WORKER_READY = 1; WORKER_EXITED = 2; WORKER_HEALTH = 3; }
-    string name   = 1;
-    bytes payload = 2;
+  enum Kind { UNSPECIFIED = 0; WORKER_READY = 1; WORKER_EXITED = 2; WORKER_HEALTH = 3; }
+  string name = 1;
+  bytes payload = 2;
 }
-
 message Heartbeat {
-    uint64 monotonic_time_ns = 1;
-    uint32 process_state     = 2; 
+  uint64 monotonic_time_ns = 1;
+  uint32 process_state = 2;
+}
+message NativeHandleTransferIdentity {
+  fixed64 resource_id = 1;
+  fixed64 generation = 2;
+  string process_instance_id = 3;
+  fixed64 transfer_id = 4;
+}
+message NativeHandleRevokeRequest {
+  NativeHandleTransferIdentity identity = 1;
+  uint32 handle_kind = 2;
+  uint32 access_mask = 3;
+}
+message NativeHandleRevokeAck {
+  enum Result {
+    RESULT_UNSPECIFIED = 0;
+    RELEASED = 1;
+    IN_USE = 2;
+    NOT_FOUND = 3;
+    INVALID_IDENTITY = 4;
+    INVALID_METADATA = 5;
+  }
+  NativeHandleTransferIdentity identity = 1;
+  uint32 handle_kind = 2;
+  uint32 access_mask = 3;
+  Result result = 4;
+  string detail = 5;
 }

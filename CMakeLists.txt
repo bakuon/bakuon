@@ -108,6 +108,7 @@ add_library(
     src/ipc/async_framed_channel.cpp
     src/ipc/framing.cpp
     src/ipc/local_channel.cpp
+    src/ipc/native_handle_revocation.cpp
     ${BAKUON_IPC_PLATFORM_SOURCE}
 )
 add_library(bakuon::ipc ALIAS bakuon_ipc)
@@ -270,6 +271,11 @@ if(BAKUON_BUILD_TESTS)
     target_link_libraries(bakuon-native-handle-registry-tests PRIVATE bakuon::platform bakuon::warnings)
     add_test(NAME bakuon.platform.native_handle_registry COMMAND bakuon-native-handle-registry-tests)
     set_tests_properties(bakuon.platform.native_handle_registry PROPERTIES TIMEOUT 15)
+
+    add_executable(bakuon-native-handle-revocation-tests tests/unit/test_native_handle_revocation.cpp)
+    target_link_libraries(bakuon-native-handle-revocation-tests PRIVATE bakuon::ipc bakuon::warnings)
+    add_test(NAME bakuon.platform.native_handle_revocation COMMAND bakuon-native-handle-revocation-tests)
+    set_tests_properties(bakuon.platform.native_handle_revocation PROPERTIES TIMEOUT 15)
 
     add_executable(bakuon-memory-slot-recovery-integration
                    tests/integration/test_shared_memory_slot_recovery.cpp)

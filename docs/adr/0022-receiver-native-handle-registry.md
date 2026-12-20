@@ -37,6 +37,7 @@ ADR 0021 defines a stable transfer key and receiver-cooperative release. The bro
 ### 4. Concurrency
 
 - Registry map access is serialized by the registry mutex.
+- A release-requested entry rejects new Acquire calls with InUse; existing borrow guards remain valid until they are destroyed.
 - Per-entry borrow accounting and release are serialized by the entry mutex.
 - Operations that need both locks always acquire registry mutex before entry mutex.
 - Borrow destruction only takes the entry mutex, avoiding lock-order inversion.

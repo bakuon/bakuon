@@ -1,4 +1,6 @@
 #include <bakuon/ipc/local_channel.hpp>
+#include <bakuon/ipc/native_handle_revocation.hpp>
+#include <bakuon/platform/native_handle_registry.hpp>
 #include <bakuon/platform/platform.hpp>
 
 #include <charconv>
@@ -136,6 +138,8 @@ int main(int argc, char** argv)
         return 2;
 
     bakuon::ipc::LocalChannel channel;
+    bakuon::platform::NativeHandleRegistry native_handle_registry;
+    const auto process_instance_id = bakuon::ipc::make_envelope().source_instance_id();
     std::string supervisor_instance_id;
     auto status = establish_channel(channel, endpoint, runtime_id, worker_id, generation,
                                     supervisor_instance_id,
@@ -165,7 +169,8 @@ int main(int argc, char** argv)
             continue;
         }
         if (request.runtime_instance_id() != runtime_id
-            || request.target_instance_id() != bakuon::ipc::make_envelope().source_instance_id()
+            || request.target_instance_id() != process_instance_id
+            || request.source_instance_id() != supervisor_instance_id
             || request.worker_id() != worker_id
             || request.worker_generation() != generation) {
             return 7;
@@ -196,6 +201,24 @@ int main(int argc, char** argv)
             }
             continue;
 #endif
+        }
+
+        if (request.has_native_handle_revoke_request()) {
+            bakuon::protocol::v1::Envelope acknowledgement;
+            status = bakuon::ipc::handle_native_handle_revoke(
+                request, runtime_id, supervisor_instance_id, process_instance_id,
+                worker_id, generation, native_handle_registry, acknowledgement);
+            if (!status)
+                return 10;
+            status = channel.send(acknowledgement);
+            if (!status) {
+                status = reconnect_channel(
+                    channel, endpoint, runtime_id, worker_id, generation,
+                    supervisor_instance_id);
+                if (!status)
+                    return 11;
+            }
+            continue;
         }
 
         if (!request.has_command())
