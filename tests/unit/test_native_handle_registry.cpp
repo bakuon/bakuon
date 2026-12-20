@@ -11,6 +11,7 @@
 #    define NOMINMAX
 #    include <windows.h>
 #else
+#    include <sys/socket.h>
 #    include <unistd.h>
 #endif
 
@@ -107,6 +108,49 @@ int main()
     CHECK(acquired.load(std::memory_order_relaxed) == thread_count);
     CHECK(registry.release(concurrent_identity, error));
     CHECK(registry.transfer_count() == 2U);
+
+
+#if defined(_WIN32)
+    const std::string pipe_name = std::string{R"(\\.\pipe\bakuon-native-handle-import-)"}
+        + std::to_string(GetCurrentProcessId());
+    HANDLE pipe_server = CreateNamedPipeA(
+        pipe_name.c_str(), PIPE_ACCESS_DUPLEX, PIPE_TYPE_BYTE | PIPE_READMODE_BYTE | PIPE_WAIT,
+        1, 4096, 4096, 0, nullptr);
+    CHECK(pipe_server != INVALID_HANDLE_VALUE);
+    HANDLE pipe_client = CreateFileA(
+        pipe_name.c_str(), GENERIC_READ | GENERIC_WRITE, 0, nullptr, OPEN_EXISTING, 0, nullptr);
+    CHECK(pipe_client != INVALID_HANDLE_VALUE);
+    const BOOL connected = ConnectNamedPipe(pipe_server, nullptr);
+    CHECK(connected != FALSE || GetLastError() == ERROR_PIPE_CONNECTED);
+    HANDLE process_value = OpenProcess(PROCESS_DUP_HANDLE, FALSE, GetCurrentProcessId());
+    CHECK(process_value != nullptr);
+    NativeHandle receive_transport{reinterpret_cast<std::intptr_t>(pipe_client)};
+    NativeHandle send_transport{reinterpret_cast<std::intptr_t>(pipe_server)};
+    NativeHandle target_process{reinterpret_cast<std::intptr_t>(process_value)};
+#else
+    int transport_pair[2]{};
+    CHECK(::socketpair(AF_UNIX, SOCK_STREAM, 0, transport_pair) == 0);
+    NativeHandle receive_transport{transport_pair[1]};
+    NativeHandle send_transport{transport_pair[0]};
+    NativeHandle target_process;
+#endif
+    const HandleTransferMetadata imported_metadata{103U, 1U, 3U, 1U, 79U};
+    const auto sent = HandleBroker::send_tracked(
+        send_transport, write_handle, target_process, imported_metadata, broker_error);
+    CHECK(sent.has_value());
+    CHECK(broker_error == HandleBrokerError::None);
+    auto imported_identity = registry.receive_and_register(
+        receive_transport, "worker-instance-b", error);
+    CHECK(imported_identity.has_value());
+    CHECK(imported_identity->resource_id == imported_metadata.resource_id);
+    CHECK(imported_identity->generation == imported_metadata.generation);
+    CHECK(imported_identity->transfer_id == imported_metadata.transfer_id);
+    auto imported_borrow = registry.acquire(*imported_identity, error);
+    CHECK(imported_borrow.has_value());
+    CHECK(imported_borrow->valid());
+    imported_borrow->reset();
+    CHECK(registry.release(*imported_identity, error));
+    CHECK(registry.transfer_count() == 3U);
 
     std::cout << "Native handle registry checks passed\n";
     return EXIT_SUCCESS;
