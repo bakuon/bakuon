@@ -1,6 +1,7 @@
 #include <bakuon/memory/data_plane.hpp>
 
 #include <algorithm>
+#include <array>
 #include <cstring>
 #include <limits>
 #include <iterator>
@@ -66,38 +67,44 @@ constexpr std::uint64_t kMaximumAlignment = 1U << 20U;
 [[nodiscard]] bool valid_process_instance_id(std::string_view value) noexcept
 {
     return !value.empty() && value.size() < 64U
-        && value.find('\0') == std::string_view::npos;
+        && value.find('\\0') == std::string_view::npos;
 }
 
 void set_slot_owner(
     detail::BufferSlotMetadata& metadata,
     std::string_view process_instance_id) noexcept
 {
-    std::fill(std::begin(metadata.owner_process_instance_id),
-              std::end(metadata.owner_process_instance_id),
-              '\0');
-    std::memcpy(metadata.owner_process_instance_id,
-                process_instance_id.data(),
-                process_instance_id.size());
+    std::array<std::uint64_t, 8U> encoded{};
+    std::memcpy(encoded.data(), process_instance_id.data(), process_instance_id.size());
+    for (std::size_t index = 0U; index < encoded.size(); ++index) {
+        std::atomic_ref<std::uint64_t>{metadata.owner_process_instance_id[index]}.store(
+            encoded[index], std::memory_order_relaxed);
+    }
 }
 
 void clear_slot_owner(detail::BufferSlotMetadata& metadata) noexcept
 {
-    std::fill(std::begin(metadata.owner_process_instance_id),
-              std::end(metadata.owner_process_instance_id),
-              '\0');
+    for (auto& word : metadata.owner_process_instance_id) {
+        std::atomic_ref<std::uint64_t>{word}.store(0U, std::memory_order_relaxed);
+    }
 }
 
-[[nodiscard]] std::optional<std::string_view> slot_owner(
+[[nodiscard]] std::optional<std::array<char, 64U>> slot_owner(
     const detail::BufferSlotMetadata& metadata) noexcept
 {
-    const auto* const begin = std::begin(metadata.owner_process_instance_id);
-    const auto* const end = std::end(metadata.owner_process_instance_id);
-    const auto* const terminator = std::find(begin, end, '\0');
-    if (terminator == end) {
+    std::array<std::uint64_t, 8U> encoded{};
+    for (std::size_t index = 0U; index < encoded.size(); ++index) {
+        encoded[index] = std::atomic_ref<std::uint64_t>{
+            const_cast<std::uint64_t&>(metadata.owner_process_instance_id[index])}
+                             .load(std::memory_order_relaxed);
+    }
+
+    std::array<char, 64U> owner{};
+    std::memcpy(owner.data(), encoded.data(), owner.size());
+    if (std::find(owner.begin(), owner.end(), '\\0') == owner.end()) {
         return std::nullopt;
     }
-    return std::string_view{begin, static_cast<std::size_t>(terminator - begin)};
+    return owner;
 }
 
 template <typename Header>
@@ -494,7 +501,8 @@ FixedBufferPool FixedBufferPool::create(
     pool.offset_ = offset;
     auto* const first_slot = pool.slot(0U);
     if (!first_slot || !atomic_is_lock_free(first_slot->state)
-        || !atomic_is_lock_free(first_slot->generation)) {
+        || !atomic_is_lock_free(first_slot->generation)
+        || !atomic_is_lock_free(first_slot->owner_process_instance_id[0])) {
         error = MemoryError::UnsupportedAtomic;
         return FixedBufferPool{};
     }
@@ -729,6 +737,31 @@ std::optional<BufferPoolRecoveryReport> FixedBufferPool::recover_process(
             continue;
         }
 
+        const auto owner = slot_owner(*metadata);
+        const auto owner_end = owner
+            ? std::find(owner->begin(), owner->end(), '\\0')
+            : std::array<char, 64U>::const_iterator{};
+        if (!owner || owner_end == owner->begin()) {
+            auto expected = state_value;
+            if (state_ref.compare_exchange_strong(
+                    expected,
+                    static_cast<std::uint64_t>(BufferSlotState::Recovering),
+                    std::memory_order_acq_rel,
+                    std::memory_order_relaxed)) {
+                state_ref.store(
+                    static_cast<std::uint64_t>(BufferSlotState::Retired),
+                    std::memory_order_release);
+            }
+            ++report.quarantined_slots;
+            continue;
+        }
+
+        const std::string_view owner_id{
+            owner->data(), static_cast<std::size_t>(owner_end - owner->begin())};
+        if (owner_id != dead_process_instance_id) {
+            continue;
+        }
+
         auto expected = state_value;
         if (!state_ref.compare_exchange_strong(
                 expected,
@@ -743,15 +776,20 @@ std::optional<BufferPoolRecoveryReport> FixedBufferPool::recover_process(
             continue;
         }
 
-        const auto owner = slot_owner(*metadata);
-        if (!owner || owner->empty()) {
+        const auto confirmed_owner = slot_owner(*metadata);
+        if (!confirmed_owner) {
             state_ref.store(
                 static_cast<std::uint64_t>(BufferSlotState::Retired),
                 std::memory_order_release);
             ++report.quarantined_slots;
             continue;
         }
-        if (*owner != dead_process_instance_id) {
+        const auto confirmed_end =
+            std::find(confirmed_owner->begin(), confirmed_owner->end(), '\\0');
+        const std::string_view confirmed_id{
+            confirmed_owner->data(),
+            static_cast<std::size_t>(confirmed_end - confirmed_owner->begin())};
+        if (confirmed_id != dead_process_instance_id) {
             state_ref.store(state_value, std::memory_order_release);
             continue;
         }
