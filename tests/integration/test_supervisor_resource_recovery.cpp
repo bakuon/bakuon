@@ -89,7 +89,7 @@ int main(int argc, char** argv)
     const std::string pool_session_id{"worker-shared-pool"};
     const auto segment_name = std::string{"supervisor-pool-"}
         + bakuon::platform::make_process_instance_id();
-    constexpr std::uint64_t pool_offset = sizeof(bakuon::memory::SegmentHeader);
+    constexpr std::uint64_t pool_offset = static_cast<std::uint64_t>(sizeof(bakuon::memory::SegmentHeader));
     const auto pool_region_size = bakuon::memory::FixedBufferPool::required_size(
         2U, 64U, 64U);
     if (!pool_region_size
@@ -118,6 +118,13 @@ int main(int argc, char** argv)
             pool_session_id, second_worker->process_instance_id)) {
         (void)supervisor.stop();
         return fail("Could not register and attach the Supervisor Buffer Pool session");
+    }
+    if (!supervisor.detach_buffer_pool_session(
+            pool_session_id, second_worker->process_instance_id)
+        || !supervisor.attach_buffer_pool_session(
+            pool_session_id, second_worker->process_instance_id)) {
+        (void)supervisor.stop();
+        return fail("Live Worker could not detach and reattach to its Buffer Pool session");
     }
     auto dead_slot_lease = pool.try_acquire(first_worker->process_instance_id);
     auto surviving_slot_lease = pool.try_acquire(second_worker->process_instance_id);
