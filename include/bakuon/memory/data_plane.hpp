@@ -51,7 +51,14 @@ enum class QueueStatus
     Full,
     InvalidArgument,
     Corrupt,
+    Quarantined,
     SequenceExhausted,
+};
+
+enum class MpscQueueState : std::uint64_t
+{
+    Active = 0U,
+    Quarantined = 1U,
 };
 
 struct BufferDescriptor final
@@ -131,6 +138,7 @@ struct alignas(64) MpscEventQueueHeader final
     std::uint64_t region_size{};
     std::uint64_t capacity{};
     std::uint64_t cells_offset{};
+    std::uint64_t state{static_cast<std::uint64_t>(MpscQueueState::Active)};
     alignas(64) std::uint64_t enqueue_position{};
     alignas(64) std::uint64_t dequeue_position{};
 };
@@ -327,6 +335,8 @@ public:
     [[nodiscard]] std::uint64_t capacity() const noexcept;
     [[nodiscard]] QueueStatus try_push(const MemoryEvent& event) noexcept;
     [[nodiscard]] QueueStatus try_pop(MemoryEvent& event) noexcept;
+    [[nodiscard]] bool quarantine() noexcept;
+    [[nodiscard]] bool is_quarantined() const noexcept;
 
 private:
     std::span<std::byte> region_{};
