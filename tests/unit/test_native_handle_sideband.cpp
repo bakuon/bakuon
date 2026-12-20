@@ -60,6 +60,7 @@ int main()
     source = NativeHandle{descriptors[0]};
     NativeHandle pipe_writer{descriptors[1]};
 #endif
+    static_cast<void>(pipe_writer);
     const HandleTransferMetadata metadata{501U, 2U, 1U, 1U, 9U};
     HandleBrokerError broker_error{};
     const auto receipt = HandleBroker::send_tracked(
