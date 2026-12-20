@@ -1,4 +1,6 @@
 #include <bakuon/ipc/local_channel.hpp>
+#include <bakuon/memory/data_plane.hpp>
+#include <bakuon/memory/shared_memory_segment.hpp>
 #include <bakuon/platform/endpoint.hpp>
 #include <bakuon/platform/platform.hpp>
 #include <bakuon/platform/process.hpp>
@@ -17,6 +19,7 @@
 #include <system_error>
 #include <thread>
 #include <type_traits>
+#include <unordered_map>
 #include <unordered_set>
 #include <utility>
 #include <vector>
@@ -172,6 +175,13 @@ struct Supervisor::WorkerSession final {
     bool intentional_removal{};
 };
 
+struct Supervisor::BufferPoolSession final {
+    std::string id;
+    memory::SharedMemorySegment segment;
+    memory::FixedBufferPool pool;
+    std::unordered_set<std::string> process_instance_ids;
+};
+
 struct Supervisor::SharedState final {
     mutable std::mutex mutex;
     std::string runtime_id;
@@ -183,7 +193,38 @@ struct Supervisor::SharedState final {
     std::vector<WorkerInfo> workers;
     resource::ResourceRegistry resource_registry;
     std::unordered_set<std::string> used_worker_ids;
+    std::unordered_map<std::string, std::shared_ptr<BufferPoolSession>> buffer_pool_sessions;
+    std::unordered_set<std::string> recovering_processes;
 };
+
+void Supervisor::recover_process_resources(
+    const std::shared_ptr<SharedState>& state,
+    std::string_view dead_process_instance_id)
+{
+    if (dead_process_instance_id.empty())
+        return;
+
+    std::vector<std::shared_ptr<BufferPoolSession>> affected_sessions;
+    const std::string process_id{dead_process_instance_id};
+    {
+        std::lock_guard lock(state->mutex);
+        if (!state->recovering_processes.insert(process_id).second)
+            return;
+        for (const auto& [session_id, session] : state->buffer_pool_sessions) {
+            static_cast<void>(session_id);
+            if (session->process_instance_ids.erase(process_id) != 0U)
+                affected_sessions.push_back(session);
+        }
+    }
+
+    for (const auto& session : affected_sessions)
+        static_cast<void>(session->pool.recover_process(process_id));
+
+    {
+        std::lock_guard lock(state->mutex);
+        state->recovering_processes.erase(process_id);
+    }
+}
 
 Supervisor::Supervisor(RestartPolicyConfig restart_policy)
     : state_(std::make_shared<SharedState>()),
@@ -553,6 +594,7 @@ void Supervisor::reconnect_monitor(
         if (!dead_process_instance_id.empty()) {
             static_cast<void>(state->resource_registry.recover_process(
                 dead_process_instance_id));
+            Supervisor::recover_process_resources(state, dead_process_instance_id);
         }
         const auto status = invoke_control(executor, [state, session, exit_code] {
             std::lock_guard lock(state->mutex);
@@ -1484,6 +1526,120 @@ resource::ResourceRegistry& Supervisor::resource_registry() noexcept
     return state_->resource_registry;
 }
 
+core::Status Supervisor::register_buffer_pool_session(
+    std::string_view session_id,
+    std::string_view segment_name,
+    std::size_t segment_size,
+    std::uint64_t pool_offset)
+{
+    if (session_id.empty() || session_id.size() > 128U
+        || session_id.find(char{0}) != std::string_view::npos
+        || segment_name.empty() || segment_size == 0U) {
+        return core::Status::error(core::ErrorCode::InvalidArgument,
+                                   "Buffer Pool session registration arguments are invalid");
+    }
+
+    memory::SegmentError segment_error{};
+    auto segment = memory::SharedMemorySegment::open(
+        segment_name, segment_size, segment_error);
+    if (!segment) {
+        return core::Status::error(core::ErrorCode::InvalidArgument,
+                                   "Buffer Pool shared-memory segment could not be opened");
+    }
+
+    memory::MemoryError pool_error{};
+    auto pool = memory::FixedBufferPool::open(segment, pool_offset, pool_error);
+    if (!pool) {
+        return core::Status::error(core::ErrorCode::InvalidArgument,
+                                   "Buffer Pool metadata is invalid");
+    }
+
+    auto registration = std::make_shared<BufferPoolSession>();
+    registration->id = session_id;
+    registration->segment = std::move(segment);
+    registration->pool = pool;
+
+    std::lock_guard lock(state_->mutex);
+    if (!state_->running)
+        return core::Status::error(core::ErrorCode::Cancelled,
+                                   "Buffer Pool registration requires a running Supervisor");
+    if (state_->buffer_pool_sessions.contains(registration->id))
+        return core::Status::error(core::ErrorCode::AlreadyExists,
+                                   "Buffer Pool session ID is already registered");
+    state_->buffer_pool_sessions.emplace(registration->id, std::move(registration));
+    return core::Status::ok();
+}
+
+core::Status Supervisor::attach_buffer_pool_session(
+    std::string_view session_id,
+    std::string_view process_instance_id)
+{
+    if (session_id.empty() || process_instance_id.empty())
+        return core::Status::error(core::ErrorCode::InvalidArgument,
+                                   "Buffer Pool session or process identity is empty");
+
+    std::lock_guard lock(state_->mutex);
+    if (!state_->running)
+        return core::Status::error(core::ErrorCode::Cancelled,
+                                   "Buffer Pool attachment requires a running Supervisor");
+    if (state_->recovering_processes.contains(std::string{process_instance_id}))
+        return core::Status::error(core::ErrorCode::Cancelled,
+                                   "Process recovery is in progress");
+
+    const auto worker = std::find_if(state_->workers.begin(), state_->workers.end(),
+        [process_instance_id](const WorkerInfo& item) {
+            return item.process_instance_id == process_instance_id
+                && item.state == WorkerState::Ready;
+        });
+    if (worker == state_->workers.end())
+        return core::Status::error(core::ErrorCode::PermissionDenied,
+                                   "Process identity is not an active authenticated Worker");
+
+    const auto session = state_->buffer_pool_sessions.find(std::string{session_id});
+    if (session == state_->buffer_pool_sessions.end())
+        return core::Status::error(core::ErrorCode::NotFound,
+                                   "Buffer Pool session was not registered");
+    session->second->process_instance_ids.insert(std::string{process_instance_id});
+    return core::Status::ok();
+}
+
+core::Status Supervisor::detach_buffer_pool_session(
+    std::string_view session_id,
+    std::string_view process_instance_id)
+{
+    if (session_id.empty() || process_instance_id.empty())
+        return core::Status::error(core::ErrorCode::InvalidArgument,
+                                   "Buffer Pool session or process identity is empty");
+
+    std::lock_guard lock(state_->mutex);
+    const auto session = state_->buffer_pool_sessions.find(std::string{session_id});
+    if (session == state_->buffer_pool_sessions.end())
+        return core::Status::error(core::ErrorCode::NotFound,
+                                   "Buffer Pool session was not registered");
+    if (session->second->process_instance_ids.erase(std::string{process_instance_id}) == 0U)
+        return core::Status::error(core::ErrorCode::NotFound,
+                                   "Process is not attached to the Buffer Pool session");
+    return core::Status::ok();
+}
+
+core::Status Supervisor::unregister_buffer_pool_session(std::string_view session_id)
+{
+    if (session_id.empty())
+        return core::Status::error(core::ErrorCode::InvalidArgument,
+                                   "Buffer Pool session ID is empty");
+
+    std::lock_guard lock(state_->mutex);
+    const auto session = state_->buffer_pool_sessions.find(std::string{session_id});
+    if (session == state_->buffer_pool_sessions.end())
+        return core::Status::error(core::ErrorCode::NotFound,
+                                   "Buffer Pool session was not registered");
+    if (!session->second->process_instance_ids.empty())
+        return core::Status::error(core::ErrorCode::Backpressure,
+                                   "Buffer Pool session still has attached processes");
+    state_->buffer_pool_sessions.erase(session);
+    return core::Status::ok();
+}
+
 std::optional<WorkerInfo> Supervisor::worker(std::string_view worker_id) const
 {
     std::lock_guard lock(state_->mutex);
@@ -1801,6 +1957,7 @@ core::Status Supervisor::stop()
             if (!dead_process_instance_id.empty()) {
                 static_cast<void>(state_->resource_registry.recover_process(
                     dead_process_instance_id));
+                recover_process_resources(state_, dead_process_instance_id);
             }
             session->process = platform::Process{};
         } else if (first_error) {
