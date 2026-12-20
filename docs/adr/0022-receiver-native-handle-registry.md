@@ -35,7 +35,15 @@ ADR 0021 defines a stable transfer key and receiver-cooperative release. The bro
 - Duplicate registration of any existing key fails, including a Released tombstone.
 - A wrong Process Instance ID, Resource ID, Generation, or Transfer ID cannot resolve another entry.
 
-### 4. Concurrency
+### 4. Receive-path import
+
+- NativeHandleRegistry::receive_and_register() receives one versioned sideband record through HandleBroker::receive(), derives the receiver-local transfer identity from the authenticated Worker Process Instance ID and received metadata, and immediately transfers the received RAII handle into the registry.
+- Invalid Process Instance IDs are rejected before consuming the sideband stream.
+- Receive/metadata errors are returned without exposing a partially registered handle.
+- Duplicate transfer identities are rejected by the existing tombstone map; the newly received handle is closed by RAII on registration failure.
+- The API is a synchronous receive primitive. The Worker still needs a provisioned sideband endpoint and a control-plane registration acknowledgement before the Supervisor may activate its Pending record.
+
+### 5. Concurrency
 
 - Registry map access is serialized by the registry mutex.
 - Per-entry borrow accounting and release are serialized by the entry mutex.
