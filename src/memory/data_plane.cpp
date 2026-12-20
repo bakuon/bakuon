@@ -62,6 +62,43 @@ constexpr std::uint64_t kMaximumAlignment = 1U << 20U;
     return std::atomic_ref<std::uint64_t>{value}.is_lock_free();
 }
 
+[[nodiscard]] bool valid_process_instance_id(std::string_view value) noexcept
+{
+    return !value.empty() && value.size() < 64U
+        && value.find('\0') == std::string_view::npos;
+}
+
+void set_slot_owner(
+    detail::BufferSlotMetadata& metadata,
+    std::string_view process_instance_id) noexcept
+{
+    std::fill(std::begin(metadata.owner_process_instance_id),
+              std::end(metadata.owner_process_instance_id),
+              '\0');
+    std::memcpy(metadata.owner_process_instance_id,
+                process_instance_id.data(),
+                process_instance_id.size());
+}
+
+void clear_slot_owner(detail::BufferSlotMetadata& metadata) noexcept
+{
+    std::fill(std::begin(metadata.owner_process_instance_id),
+              std::end(metadata.owner_process_instance_id),
+              '\0');
+}
+
+[[nodiscard]] std::optional<std::string_view> slot_owner(
+    const detail::BufferSlotMetadata& metadata) noexcept
+{
+    const auto* const begin = std::begin(metadata.owner_process_instance_id);
+    const auto* const end = std::end(metadata.owner_process_instance_id);
+    const auto* const terminator = std::find(begin, end, '\0');
+    if (terminator == end) {
+        return std::nullopt;
+    }
+    return std::string_view{begin, static_cast<std::size_t>(terminator - begin)};
+}
+
 template <typename Header>
 [[nodiscard]] bool read_header(
     SharedMemorySegment& segment,
@@ -232,12 +269,16 @@ BufferWriteLease& BufferWriteLease::operator=(BufferWriteLease&& other) noexcept
 
 BufferWriteLease::operator bool() const noexcept
 {
-    return metadata_ != nullptr;
+    return metadata_ != nullptr
+        && std::atomic_ref<std::uint64_t>{metadata_->generation}.load(std::memory_order_acquire)
+            == generation_
+        && std::atomic_ref<std::uint64_t>{metadata_->state}.load(std::memory_order_acquire)
+            == static_cast<std::uint64_t>(BufferSlotState::Writing);
 }
 
 std::span<std::byte> BufferWriteLease::bytes() noexcept
 {
-    return bytes_;
+    return *this ? bytes_ : std::span<std::byte>{};
 }
 
 std::optional<BufferDescriptor> BufferWriteLease::publish(std::uint64_t length) noexcept
@@ -278,19 +319,24 @@ std::optional<BufferDescriptor> BufferWriteLease::publish(std::uint64_t length) 
 
 void BufferWriteLease::cancel() noexcept
 {
-    if (metadata_) {
-        if (std::atomic_ref<std::uint64_t>{metadata_->generation}.load(std::memory_order_relaxed)
+    if (metadata_
+        && std::atomic_ref<std::uint64_t>{metadata_->generation}.load(std::memory_order_acquire)
             == generation_) {
-            auto expected = static_cast<std::uint64_t>(BufferSlotState::Writing);
-            static_cast<void>(std::atomic_ref<std::uint64_t>{metadata_->state}.compare_exchange_strong(
+        auto expected = static_cast<std::uint64_t>(BufferSlotState::Writing);
+        if (std::atomic_ref<std::uint64_t>{metadata_->state}.compare_exchange_strong(
                 expected,
+                static_cast<std::uint64_t>(BufferSlotState::Recovering),
+                std::memory_order_acq_rel,
+                std::memory_order_relaxed)) {
+            metadata_->length = 0U;
+            clear_slot_owner(*metadata_);
+            std::atomic_ref<std::uint64_t>{metadata_->state}.store(
                 static_cast<std::uint64_t>(BufferSlotState::Free),
-                std::memory_order_release,
-                std::memory_order_relaxed));
+                std::memory_order_release);
         }
-        metadata_ = nullptr;
-        bytes_ = {};
     }
+    metadata_ = nullptr;
+    bytes_ = {};
 }
 
 BufferReadLease::BufferReadLease(
@@ -326,29 +372,37 @@ BufferReadLease& BufferReadLease::operator=(BufferReadLease&& other) noexcept
 
 BufferReadLease::operator bool() const noexcept
 {
-    return metadata_ != nullptr;
+    return metadata_ != nullptr
+        && std::atomic_ref<std::uint64_t>{metadata_->generation}.load(std::memory_order_acquire)
+            == generation_
+        && std::atomic_ref<std::uint64_t>{metadata_->state}.load(std::memory_order_acquire)
+            == static_cast<std::uint64_t>(BufferSlotState::Reading);
 }
 
 std::span<const std::byte> BufferReadLease::bytes() const noexcept
 {
-    return bytes_;
+    return *this ? bytes_ : std::span<const std::byte>{};
 }
 
 void BufferReadLease::release() noexcept
 {
-    if (metadata_) {
-        if (std::atomic_ref<std::uint64_t>{metadata_->generation}.load(std::memory_order_relaxed)
+    if (metadata_
+        && std::atomic_ref<std::uint64_t>{metadata_->generation}.load(std::memory_order_acquire)
             == generation_) {
-            auto expected = static_cast<std::uint64_t>(BufferSlotState::Reading);
-            static_cast<void>(std::atomic_ref<std::uint64_t>{metadata_->state}.compare_exchange_strong(
+        auto expected = static_cast<std::uint64_t>(BufferSlotState::Reading);
+        if (std::atomic_ref<std::uint64_t>{metadata_->state}.compare_exchange_strong(
                 expected,
+                static_cast<std::uint64_t>(BufferSlotState::Recovering),
+                std::memory_order_acq_rel,
+                std::memory_order_relaxed)) {
+            clear_slot_owner(*metadata_);
+            std::atomic_ref<std::uint64_t>{metadata_->state}.store(
                 static_cast<std::uint64_t>(BufferSlotState::Free),
-                std::memory_order_release,
-                std::memory_order_relaxed));
+                std::memory_order_release);
         }
-        metadata_ = nullptr;
-        bytes_ = {};
     }
+    metadata_ = nullptr;
+    bytes_ = {};
 }
 
 std::optional<std::uint64_t> FixedBufferPool::required_size(
@@ -535,14 +589,14 @@ std::optional<std::span<std::byte>> FixedBufferPool::payload(std::uint64_t index
         static_cast<std::size_t>(header_->payload_capacity)};
 }
 
-std::optional<BufferWriteLease> FixedBufferPool::try_acquire() noexcept
+std::optional<BufferWriteLease> FixedBufferPool::try_acquire(
+    std::string_view process_instance_id) noexcept
 {
-    if (!header_) {
+    if (!header_ || !valid_process_instance_id(process_instance_id)) {
         return std::nullopt;
     }
 
-    for (std::uint64_t attempt = 0U; attempt < header_->slot_count; ++attempt) {
-        const auto index = attempt;
+    for (std::uint64_t index = 0U; index < header_->slot_count; ++index) {
         auto* const metadata = slot(index);
         if (!metadata) {
             return std::nullopt;
@@ -550,7 +604,7 @@ std::optional<BufferWriteLease> FixedBufferPool::try_acquire() noexcept
         auto expected = static_cast<std::uint64_t>(BufferSlotState::Free);
         if (!std::atomic_ref<std::uint64_t>{metadata->state}.compare_exchange_strong(
                 expected,
-                static_cast<std::uint64_t>(BufferSlotState::Writing),
+                static_cast<std::uint64_t>(BufferSlotState::Claiming),
                 std::memory_order_acq_rel,
                 std::memory_order_relaxed)) {
             continue;
@@ -564,35 +618,38 @@ std::optional<BufferWriteLease> FixedBufferPool::try_acquire() noexcept
                 std::memory_order_release);
             continue;
         }
+
         const auto generation = previous_generation + 1U;
         std::atomic_ref<std::uint64_t>{metadata->generation}.store(
-            generation,
-            std::memory_order_relaxed);
+            generation, std::memory_order_relaxed);
         metadata->length = 0U;
+        set_slot_owner(*metadata, process_instance_id);
 
         auto bytes = payload(index);
         if (!bytes) {
+            clear_slot_owner(*metadata);
             std::atomic_ref<std::uint64_t>{metadata->state}.store(
                 static_cast<std::uint64_t>(BufferSlotState::Retired),
                 std::memory_order_release);
             return std::nullopt;
         }
+
+        std::atomic_ref<std::uint64_t>{metadata->state}.store(
+            static_cast<std::uint64_t>(BufferSlotState::Writing),
+            std::memory_order_release);
         const auto payload_offset = header_->payload_offset + index * header_->slot_stride;
         return BufferWriteLease{
-            metadata,
-            *bytes,
-            index,
-            generation,
-            payload_offset,
-            header_->payload_capacity};
+            metadata, *bytes, index, generation, payload_offset, header_->payload_capacity};
     }
     return std::nullopt;
 }
 
 std::optional<BufferReadLease> FixedBufferPool::try_acquire_read(
-    const BufferDescriptor& descriptor) noexcept
+    const BufferDescriptor& descriptor,
+    std::string_view process_instance_id) noexcept
 {
     if (!header_
+        || !valid_process_instance_id(process_instance_id)
         || descriptor.slot_index >= header_->slot_count
         || descriptor.capacity != header_->payload_capacity
         || descriptor.length > descriptor.capacity
@@ -608,8 +665,8 @@ std::optional<BufferReadLease> FixedBufferPool::try_acquire_read(
     auto expected = static_cast<std::uint64_t>(BufferSlotState::Ready);
     if (!std::atomic_ref<std::uint64_t>{metadata->state}.compare_exchange_strong(
             expected,
-            static_cast<std::uint64_t>(BufferSlotState::Reading),
-            std::memory_order_acquire,
+            static_cast<std::uint64_t>(BufferSlotState::Claiming),
+            std::memory_order_acq_rel,
             std::memory_order_relaxed)) {
         return std::nullopt;
     }
@@ -623,9 +680,15 @@ std::optional<BufferReadLease> FixedBufferPool::try_acquire_read(
         return std::nullopt;
     }
 
+    set_slot_owner(*metadata, process_instance_id);
+    std::atomic_ref<std::uint64_t>{metadata->state}.store(
+        static_cast<std::uint64_t>(BufferSlotState::Reading),
+        std::memory_order_release);
+
     const auto relative = descriptor.payload_offset - offset_;
     if (relative > region_.size()
         || descriptor.length > static_cast<std::uint64_t>(region_.size()) - relative) {
+        clear_slot_owner(*metadata);
         std::atomic_ref<std::uint64_t>{metadata->state}.store(
             static_cast<std::uint64_t>(BufferSlotState::Retired),
             std::memory_order_release);
@@ -634,9 +697,84 @@ std::optional<BufferReadLease> FixedBufferPool::try_acquire_read(
 
     const auto* const data = region_.data() + static_cast<std::size_t>(relative);
     return BufferReadLease{
-        metadata,
-        std::span<const std::byte>{data, static_cast<std::size_t>(descriptor.length)},
+        metadata, std::span<const std::byte>{data, static_cast<std::size_t>(descriptor.length)},
         generation};
+}
+
+std::optional<BufferPoolRecoveryReport> FixedBufferPool::recover_process(
+    std::string_view dead_process_instance_id) noexcept
+{
+    if (!header_ || !valid_process_instance_id(dead_process_instance_id)) {
+        return std::nullopt;
+    }
+
+    BufferPoolRecoveryReport report{};
+    for (std::uint64_t index = 0U; index < header_->slot_count; ++index) {
+        auto* const metadata = slot(index);
+        if (!metadata) {
+            return std::nullopt;
+        }
+
+        auto state_ref = std::atomic_ref<std::uint64_t>{metadata->state};
+        const auto state_value = state_ref.load(std::memory_order_acquire);
+        if (state_value == static_cast<std::uint64_t>(BufferSlotState::Claiming)
+            || state_value == static_cast<std::uint64_t>(BufferSlotState::Recovering)) {
+            ++report.quarantined_slots;
+            continue;
+        }
+        if (state_value != static_cast<std::uint64_t>(BufferSlotState::Writing)
+            && state_value != static_cast<std::uint64_t>(BufferSlotState::Ready)
+            && state_value != static_cast<std::uint64_t>(BufferSlotState::Reading)) {
+            continue;
+        }
+
+        auto expected = state_value;
+        if (!state_ref.compare_exchange_strong(
+                expected,
+                static_cast<std::uint64_t>(BufferSlotState::Recovering),
+                std::memory_order_acq_rel,
+                std::memory_order_relaxed)) {
+            const auto observed = state_ref.load(std::memory_order_acquire);
+            if (observed == static_cast<std::uint64_t>(BufferSlotState::Claiming)
+                || observed == static_cast<std::uint64_t>(BufferSlotState::Recovering)) {
+                ++report.quarantined_slots;
+            }
+            continue;
+        }
+
+        const auto owner = slot_owner(*metadata);
+        if (!owner || owner->empty()) {
+            state_ref.store(
+                static_cast<std::uint64_t>(BufferSlotState::Retired),
+                std::memory_order_release);
+            ++report.quarantined_slots;
+            continue;
+        }
+        if (*owner != dead_process_instance_id) {
+            state_ref.store(state_value, std::memory_order_release);
+            continue;
+        }
+
+        metadata->length = 0U;
+        clear_slot_owner(*metadata);
+        state_ref.store(
+            static_cast<std::uint64_t>(BufferSlotState::Free),
+            std::memory_order_release);
+        switch (static_cast<BufferSlotState>(state_value)) {
+        case BufferSlotState::Writing:
+            ++report.reclaimed_writing_slots;
+            break;
+        case BufferSlotState::Ready:
+            ++report.reclaimed_ready_slots;
+            break;
+        case BufferSlotState::Reading:
+            ++report.reclaimed_reading_slots;
+            break;
+        default:
+            break;
+        }
+    }
+    return report;
 }
 
 std::optional<BufferSlotState> FixedBufferPool::slot_state(std::uint64_t index) const noexcept
@@ -648,7 +786,7 @@ std::optional<BufferSlotState> FixedBufferPool::slot_state(std::uint64_t index) 
     const auto state =
         std::atomic_ref<std::uint64_t>{const_cast<std::uint64_t&>(metadata->state)}
             .load(std::memory_order_acquire);
-    if (state > static_cast<std::uint64_t>(BufferSlotState::Retired)) {
+    if (state > static_cast<std::uint64_t>(BufferSlotState::Recovering)) {
         return std::nullopt;
     }
     return static_cast<BufferSlotState>(state);
