@@ -4,14 +4,10 @@ C++20 cross-platform multi-process desktop runtime. The repository is bootstrapp
 
 ## Current implementation status
 
-This first repository slice establishes:
-- CMake target boundaries for `bakuon_core`, `bakuon_platform`, CLI and unit tests.
-- OS/architecture/compiler probe.
-- Native shared-memory create/map/unmap with RAII on Windows and POSIX platforms.
-- Overflow-safe offset/length validation.
-- Linux/GCC local build verification.
-
-Supervisor/Worker control IPC, heartbeat, identity fencing and same-process reconnect are implemented. P0.3c process monitoring/replacement and manual recovery are under implementation and pending CI. Not yet implemented: CPU buffer pools/rings, Resource Registry/Lease recovery, GPU sharing, RHI, Qt frontend, plugin runtime and dynamic Worker membership.
+- P0 Async IPC and P0.1–P0.5 are accepted, including Supervisor/Worker lifecycle, heartbeat, identity fencing, reconnect/restart policy, dynamic Worker membership and cross-platform lifecycle validation.
+- P0.6a–P0.6d are implemented and merged into `editor`: versioned shared-memory segments, fixed Buffer Pool/SPSC/MPSC primitives, Resource Registry/Lease, Native Handle RAII and Handle Broker.
+- P0.6e is in progress. ResourceRegistry process-death recovery and Buffer Pool slot-owner recovery primitives are merged. Supervisor-owned Buffer Pool session registration and automatic recovery after confirmed process reap are under review in [PR #31](https://github.com/bakuon/bakuon/pull/31); its four-platform CI is pending.
+- P1 graphics/RHI/GPU sharing, P2 Qt frontend and plugin runtime, and P3 native interaction remain unstarted.
 
 ## Requirements
 
@@ -60,7 +56,7 @@ The supervisor starts a separate worker process, performs a Protobuf handshake, 
 - Supervisor starts worker, negotiates protocol major version, sends ping and shuts it down.
 
 ## Explicit limitations
-The current control plane uses asynchronous multiplexed IPC, heartbeat monitoring, stable Worker identity, same-process channel reconnect and a Supervisor-owned process lifecycle monitor. P0.3c automatic process replacement, restart-budget exhaustion and manual recovery are implemented on a dedicated branch pending cross-platform CI. Dynamic Worker membership, endpoint ACL hardening, registry persistence and full crash/resource recovery remain follow-up work. Each Worker has a dedicated local listener. The process-launch API currently supports executable/argv and working directory only.
+P0.6e is not yet accepted. The Supervisor Buffer Pool registration/recovery integration remains subject to PR #31 CI and review. MPSC producer-reservation crash recovery is not implemented: if a producer may have crashed after reserving a queue cell, quarantine and rebuild the containing data-plane session rather than reusing the queue. Duplicated Native Handle revocation/remote cleanup is also outstanding. Shared CPU memory does not imply GPU resource sharing or synchronization. Endpoint ACL hardening, registry persistence across Supervisor restart, RHI, Qt frontend and plugin runtime remain follow-up work. Each Worker has a dedicated local listener. The process-launch API currently supports executable/argv and working directory only.
 
 ## Presets
 
@@ -76,11 +72,4 @@ The current control plane uses asynchronous multiplexed IPC, heartbeat monitorin
 
 ## Roadmap
 
-P0 Async IPC 基础能力验收后的后续实施顺序、阶段状态与本地构建判定规则统一记录在 [P0 后续实施路线](docs/architecture/p0-follow-up-roadmap.md)。该路线完成并经评审前，不进入 P1。
-
-1. Platform identity, clock, process-instance IDs and native handle RAII.
-2. Protobuf schema/code generation and local control IPC.
-3. Supervisor + Echo Worker + CLI control commands.
-4. Shared-memory segment header, buffer pool, SPSC ring and lease recovery.
-5. Resource registry, ownership, permissions and handle broker.
-6. Three-platform CI and native IPC/shared-memory crash tests.
+P0 Async IPC 基础能力验收后的阶段顺序、状态、验收标准和本地构建判定规则统一记录在 [P0 后续实施路线](docs/architecture/p0-follow-up-roadmap.md)。P0.6 完成并经评审前，不进入 P1。当前重点是完成 P0.6e 的 Supervisor Pool/Session 恢复集成、MPSC reservation 崩溃隔离、Native Handle 清理和多进程故障压力验收。
