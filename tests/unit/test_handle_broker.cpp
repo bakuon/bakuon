@@ -67,6 +67,11 @@ int main()
     duplicate.reset(duplicate_value);
     CHECK(duplicate.valid());
 
+    const bakuon::platform::HandleTransferMetadata invalid_metadata{42U, 7U, 1U, 3U, 0U};
+    CHECK(!bakuon::platform::HandleBroker::send_tracked(
+        send_channel, source, target, invalid_metadata, error));
+    CHECK(error == bakuon::platform::HandleBrokerError::InvalidMetadata);
+
     const bakuon::platform::HandleTransferMetadata metadata{42U, 7U, 1U, 3U, 99U};
     const auto receipt = bakuon::platform::HandleBroker::send_tracked(
         send_channel, source, target, metadata, error);
