@@ -8,7 +8,7 @@
 
 #include <bakuon/platform/platform.hpp>
 
-#define CHECK(condition) do { if (!(condition)) { std::cerr << "FAIL: " #condition " at " << __LINE__ << '\\n'; return EXIT_FAILURE; } } while (false)
+#define CHECK(condition) do { if (!(condition)) { std::cerr << "FAIL: " #condition " at " << __LINE__ << '\n'; return EXIT_FAILURE; } } while (false)
 
 int main()
 {
@@ -34,6 +34,6 @@ int main()
     CHECK(accepted->valid());
     CHECK(error == NativeHandleSidebandError::None);
     CHECK(accept_error == NativeHandleSidebandError::None);
-    std::cout << "Native handle sideband endpoint checks passed\\n";
+    std::cout << "Native handle sideband endpoint checks passed\n";
     return EXIT_SUCCESS;
 }
