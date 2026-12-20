@@ -124,7 +124,7 @@ target_include_directories(
     PUBLIC $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include> $<INSTALL_INTERFACE:include>
 )
 target_link_libraries(bakuon_supervisor PUBLIC bakuon::ipc bakuon::platform bakuon::resource)
-target_link_libraries(bakuon_supervisor PRIVATE bakuon::warnings)
+target_link_libraries(bakuon_supervisor PRIVATE bakuon::memory bakuon::warnings)
 
 add_executable(bakuon-cli apps/cli/main.cpp)
 target_link_libraries(
@@ -239,7 +239,7 @@ if(BAKUON_BUILD_TESTS)
                    tests/integration/test_supervisor_resource_recovery.cpp)
     target_link_libraries(
         bakuon-supervisor-resource-recovery-integration
-        PRIVATE bakuon::supervisor bakuon::resource bakuon::warnings
+        PRIVATE bakuon::supervisor bakuon::resource bakuon::memory bakuon::platform bakuon::warnings
     )
     add_dependencies(bakuon-supervisor-resource-recovery-integration bakuon_worker)
     add_test(
