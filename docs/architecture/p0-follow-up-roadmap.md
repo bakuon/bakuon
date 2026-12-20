@@ -220,14 +220,15 @@ P0.6a 的设计边界记录于 [ADR 0012](../adr/0012-shared-memory-segment-abi.
 
 设计边界记录于 [ADR 0017](../adr/0017-process-death-resource-recovery.md)。
 
-- 新增 `ResourceRegistry::recover_process(ProcessInstanceId)` 回收原语，后续由 Supervisor 在确认进程退出并 reap 后调用；本切片尚未接入 Supervisor monitor。
-- 仅在进程确认退出并完成 reap 后调用；以 Process Instance ID 为身份，不以 PID 作为资源归属键。
+- 新增 `ResourceRegistry::recover_process(ProcessInstanceId)` 回收原语；Supervisor 持有权威 Registry，并在确认进程退出并 reap 后自动调用。
+- 进程监控替换路径与正常 `Supervisor::stop()` 路径均在成功 wait/reap 后触发恢复；以 Process Instance ID 为身份，不以 PID 作为资源归属键。
+- `Supervisor::resource_registry()` 为 Runtime 资源管理层提供对 Supervisor-owned Registry 的访问，不转移 Registry 所有权。
 - 清理死亡进程的 grants 与其 principal 持有的 leases；死亡 Owner 的资源进入 Retiring。
 - 其他存活 principal 的 Lease 不受影响；最后一个存活 Lease 释放后，资源才进入 Destroyed。
 - 恢复操作幂等；已被回收的 ResourceLease 后续析构不会重复减少计数。
 - 增加真实子进程终止/回收的集成测试，验证一个 Worker 崩溃不会回收另一个存活 Worker 的 Lease。
 
-**当前限制：** P0.6e 当前交付的是 ResourceRegistry 进程身份/Lease 回收切片；共享 Buffer Pool Slot 的 Owner 标记与回收、MPSC producer reservation crash recovery、Native Handle 的远端撤销仍未实现。MPSC 队列发生无法判定的生产者崩溃时必须隔离并重建整个数据面 Session，不得尝试复用可能不一致的队列。
+**当前限制：** P0.6e 当前已交付 ResourceRegistry 进程身份/Lease 回收原语及 Supervisor 自动触发闭环；共享 Buffer Pool Slot 的 Owner 标记与回收、MPSC producer reservation crash recovery、Native Handle 的远端撤销仍未实现。MPSC 队列发生无法判定的生产者崩溃时必须隔离并重建整个数据面 Session，不得尝试复用可能不一致的队列。
 
 验收标准：
 - Owner/Consumer death recovery、幂等性、存活 Lease 保留和 Generation 隔离有测试。
