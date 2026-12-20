@@ -183,6 +183,13 @@ struct Supervisor::BufferPoolSession final {
     std::unordered_set<std::string> process_instance_ids;
 };
 
+struct Supervisor::MpscEventQueueSession final {
+    std::string id;
+    memory::SharedMemorySegment segment;
+    memory::MpscEventQueue queue;
+    std::unordered_set<std::string> process_instance_ids;
+};
+
 struct Supervisor::SharedState final {
     mutable std::mutex mutex;
     std::string runtime_id;
@@ -195,6 +202,7 @@ struct Supervisor::SharedState final {
     resource::ResourceRegistry resource_registry;
     std::unordered_set<std::string> used_worker_ids;
     std::unordered_map<std::string, std::shared_ptr<BufferPoolSession>> buffer_pool_sessions;
+    std::unordered_map<std::string, std::shared_ptr<MpscEventQueueSession>> mpsc_event_queue_sessions;
     std::unordered_set<std::string> recovering_processes;
 };
 
@@ -206,6 +214,7 @@ void Supervisor::recover_process_resources(
         return;
 
     std::vector<std::shared_ptr<BufferPoolSession>> affected_sessions;
+    std::vector<std::shared_ptr<MpscEventQueueSession>> affected_queues;
     const std::string process_id{dead_process_instance_id};
     {
         std::lock_guard lock(state->mutex);
@@ -216,14 +225,23 @@ void Supervisor::recover_process_resources(
             if (session->process_instance_ids.contains(process_id))
                 affected_sessions.push_back(session);
         }
+        for (const auto& [session_id, session] : state->mpsc_event_queue_sessions) {
+            static_cast<void>(session_id);
+            if (session->process_instance_ids.contains(process_id))
+                affected_queues.push_back(session);
+        }
     }
 
     for (const auto& session : affected_sessions)
         static_cast<void>(session->pool.recover_process(process_id));
+    for (const auto& session : affected_queues)
+        static_cast<void>(session->queue.quarantine());
 
     {
         std::lock_guard lock(state->mutex);
         for (const auto& session : affected_sessions)
+            session->process_instance_ids.erase(process_id);
+        for (const auto& session : affected_queues)
             session->process_instance_ids.erase(process_id);
         state->recovering_processes.erase(process_id);
     }
@@ -1669,6 +1687,150 @@ core::Status Supervisor::unregister_buffer_pool_session(std::string_view session
         return core::Status::error(core::ErrorCode::Backpressure,
                                    "Buffer Pool session still has attached processes");
     state_->buffer_pool_sessions.erase(session);
+    return core::Status::ok();
+}
+
+core::Status Supervisor::register_mpsc_event_queue_session(
+    std::string_view session_id,
+    std::string_view segment_name,
+    std::size_t segment_size,
+    std::uint64_t queue_offset)
+{
+    if (session_id.empty() || session_id.size() > 128U
+        || session_id.find(char{0}) != std::string_view::npos
+        || segment_name.empty() || segment_size == 0U) {
+        return core::Status::error(core::ErrorCode::InvalidArgument,
+                                   "MPSC Event Queue session registration arguments are invalid");
+    }
+
+    memory::SegmentError segment_error{};
+    auto segment = memory::SharedMemorySegment::open(
+        segment_name, segment_size, segment_error);
+    if (!segment) {
+        return core::Status::error(core::ErrorCode::InvalidArgument,
+                                   "MPSC Event Queue shared-memory segment could not be opened");
+    }
+
+    auto registration = std::make_shared<MpscEventQueueSession>();
+    registration->id = session_id;
+    registration->segment = std::move(segment);
+
+    memory::MemoryError queue_error{};
+    auto queue = memory::MpscEventQueue::open(
+        registration->segment, queue_offset, queue_error);
+    if (!queue || queue.is_quarantined()) {
+        return core::Status::error(core::ErrorCode::InvalidArgument,
+                                   "MPSC Event Queue metadata is invalid or quarantined");
+    }
+    registration->queue = std::move(queue);
+
+    std::lock_guard lock(state_->mutex);
+    if (!state_->running)
+        return core::Status::error(core::ErrorCode::Cancelled,
+                                   "MPSC Event Queue registration requires a running Supervisor");
+    if (state_->mpsc_event_queue_sessions.contains(registration->id))
+        return core::Status::error(core::ErrorCode::AlreadyExists,
+                                   "MPSC Event Queue session ID is already registered");
+    state_->mpsc_event_queue_sessions.emplace(registration->id, std::move(registration));
+    return core::Status::ok();
+}
+
+core::Status Supervisor::attach_mpsc_event_queue_session(
+    std::string_view session_id,
+    std::string_view process_instance_id)
+{
+    if (session_id.empty() || process_instance_id.empty())
+        return core::Status::error(core::ErrorCode::InvalidArgument,
+                                   "MPSC Event Queue session or process identity is empty");
+
+    std::lock_guard lock(state_->mutex);
+    if (!state_->running)
+        return core::Status::error(core::ErrorCode::Cancelled,
+                                   "MPSC Event Queue attachment requires a running Supervisor");
+    if (state_->recovering_processes.contains(std::string{process_instance_id}))
+        return core::Status::error(core::ErrorCode::Cancelled,
+                                   "Process recovery is in progress");
+
+    const auto worker = std::find_if(state_->workers.begin(), state_->workers.end(),
+        [process_instance_id](const WorkerInfo& item) {
+            return item.process_instance_id == process_instance_id
+                && item.state == WorkerState::Ready;
+        });
+    if (worker == state_->workers.end())
+        return core::Status::error(core::ErrorCode::Protocol,
+                                   "Process identity is not an active authenticated Worker");
+
+    const auto process_session = std::find_if(
+        state_->sessions.begin(), state_->sessions.end(),
+        [process_instance_id](const auto& item) {
+            return item->info.process_instance_id == process_instance_id
+                && !item->process_reaped;
+        });
+    if (process_session == state_->sessions.end())
+        return core::Status::error(core::ErrorCode::Protocol,
+                                   "Worker process has already been reaped");
+
+    const auto session = state_->mpsc_event_queue_sessions.find(std::string{session_id});
+    if (session == state_->mpsc_event_queue_sessions.end())
+        return core::Status::error(core::ErrorCode::NotFound,
+                                   "MPSC Event Queue session was not registered");
+    if (session->second->queue.is_quarantined())
+        return core::Status::error(core::ErrorCode::Cancelled,
+                                   "MPSC Event Queue session is quarantined");
+    session->second->process_instance_ids.insert(std::string{process_instance_id});
+    return core::Status::ok();
+}
+
+core::Status Supervisor::detach_mpsc_event_queue_session(
+    std::string_view session_id,
+    std::string_view process_instance_id)
+{
+    if (session_id.empty() || process_instance_id.empty())
+        return core::Status::error(core::ErrorCode::InvalidArgument,
+                                   "MPSC Event Queue session or process identity is empty");
+
+    std::lock_guard lock(state_->mutex);
+    if (!state_->running)
+        return core::Status::error(core::ErrorCode::Cancelled,
+                                   "MPSC Event Queue detach requires a running Supervisor");
+    if (state_->recovering_processes.contains(std::string{process_instance_id}))
+        return core::Status::error(core::ErrorCode::Cancelled,
+                                   "Process recovery is in progress");
+    const auto process_session = std::find_if(
+        state_->sessions.begin(), state_->sessions.end(),
+        [process_instance_id](const auto& item) {
+            return item->info.process_instance_id == process_instance_id
+                && !item->process_reaped;
+        });
+    if (process_session == state_->sessions.end())
+        return core::Status::error(core::ErrorCode::Cancelled,
+                                   "Only a live Worker may detach from an MPSC Event Queue session");
+
+    const auto session = state_->mpsc_event_queue_sessions.find(std::string{session_id});
+    if (session == state_->mpsc_event_queue_sessions.end())
+        return core::Status::error(core::ErrorCode::NotFound,
+                                   "MPSC Event Queue session was not registered");
+    if (session->second->process_instance_ids.erase(std::string{process_instance_id}) == 0U)
+        return core::Status::error(core::ErrorCode::NotFound,
+                                   "Process is not attached to the MPSC Event Queue session");
+    return core::Status::ok();
+}
+
+core::Status Supervisor::unregister_mpsc_event_queue_session(std::string_view session_id)
+{
+    if (session_id.empty())
+        return core::Status::error(core::ErrorCode::InvalidArgument,
+                                   "MPSC Event Queue session ID is empty");
+
+    std::lock_guard lock(state_->mutex);
+    const auto session = state_->mpsc_event_queue_sessions.find(std::string{session_id});
+    if (session == state_->mpsc_event_queue_sessions.end())
+        return core::Status::error(core::ErrorCode::NotFound,
+                                   "MPSC Event Queue session was not registered");
+    if (!session->second->process_instance_ids.empty())
+        return core::Status::error(core::ErrorCode::Backpressure,
+                                   "MPSC Event Queue session still has attached processes");
+    state_->mpsc_event_queue_sessions.erase(session);
     return core::Status::ok();
 }
 
