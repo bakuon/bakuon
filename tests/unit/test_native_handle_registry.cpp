@@ -150,6 +150,13 @@ int main()
     CHECK(imported_borrow->valid());
     imported_borrow->reset();
     CHECK(registry.release(*imported_identity, error));
+    const auto duplicate_sent = HandleBroker::send_tracked(
+        send_transport, write_handle, target_process, imported_metadata, broker_error);
+    CHECK(duplicate_sent.has_value());
+    auto duplicate_import = registry.receive_and_register(
+        receive_transport, "worker-instance-b", error);
+    CHECK(!duplicate_import.has_value());
+    CHECK(error == NativeHandleRegistryError::DuplicateTransfer);
     CHECK(registry.transfer_count() == 3U);
 
     std::cout << "Native handle registry checks passed\n";
