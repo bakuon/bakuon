@@ -181,6 +181,7 @@ struct Supervisor::SharedState final {
     ipc::AsyncTimerService::TimerId heartbeat_timer_id{};
     std::vector<std::shared_ptr<WorkerSession>> sessions;
     std::vector<WorkerInfo> workers;
+    resource::ResourceRegistry resource_registry;
     std::unordered_set<std::string> used_worker_ids;
 };
 
@@ -544,6 +545,11 @@ void Supervisor::reconnect_monitor(
 
     const auto schedule_restart = [&state, &executor](
         const std::shared_ptr<WorkerSession>& session, int exit_code) {
+        const auto dead_process_instance_id = session->info.process_instance_id;
+        if (!dead_process_instance_id.empty()) {
+            static_cast<void>(state->resource_registry.recover_process(
+                dead_process_instance_id));
+        }
         const auto status = invoke_control(executor, [state, session, exit_code] {
             std::lock_guard lock(state->mutex);
             if (!state->running || session->process_failure_handled)
@@ -1469,6 +1475,11 @@ std::vector<WorkerInfo> Supervisor::workers() const
     return state_->workers;
 }
 
+resource::ResourceRegistry& Supervisor::resource_registry() noexcept
+{
+    return state_->resource_registry;
+}
+
 std::optional<WorkerInfo> Supervisor::worker(std::string_view worker_id) const
 {
     std::lock_guard lock(state_->mutex);
@@ -1758,9 +1769,13 @@ core::Status Supervisor::stop()
     }
 
     for (const auto& session : snapshot.second) {
-        if (session->process.valid() && session->process.running()) {
-            int exit_code{};
-            auto wait_status = session->process.wait(kGracefulShutdownMs, exit_code);
+        if (!session->process.valid())
+            continue;
+
+        int exit_code{};
+        auto wait_status = core::Status::ok();
+        if (session->process.running()) {
+            wait_status = session->process.wait(kGracefulShutdownMs, exit_code);
             if (!wait_status && wait_status.code == core::ErrorCode::Timeout) {
                 const auto terminate_status = session->process.terminate();
                 if (!terminate_status && terminate_status.code != core::ErrorCode::NotFound
@@ -1769,8 +1784,18 @@ core::Status Supervisor::stop()
                 }
                 wait_status = session->process.wait(kForcedShutdownMs, exit_code);
             }
-            if (!wait_status && first_error)
-                first_error = std::move(wait_status);
+        } else {
+            wait_status = session->process.wait(0, exit_code);
+        }
+
+        if (wait_status) {
+            if (!session->info.process_instance_id.empty()) {
+                static_cast<void>(state_->resource_registry.recover_process(
+                    session->info.process_instance_id));
+            }
+            session->process = platform::Process{};
+        } else if (first_error) {
+            first_error = std::move(wait_status);
         }
     }
 
