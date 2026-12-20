@@ -38,7 +38,7 @@ private:
 };
 
 [[nodiscard]] std::optional<NativeHandle> connect_native_handle_sideband(
-    std::string_view endpoint, NativeHandleSidebandError& error) noexcept;
+    std::string_view endpoint, NativeHandleSidebandError& error);
 
 [[nodiscard]] const char* to_string(NativeHandleSidebandError error) noexcept;
 
