@@ -200,6 +200,7 @@ struct Supervisor::SharedState final {
     std::vector<std::shared_ptr<WorkerSession>> sessions;
     std::vector<WorkerInfo> workers;
     resource::ResourceRegistry resource_registry;
+    NativeHandleTransferRegistry native_handle_transfers;
     std::unordered_set<std::string> used_worker_ids;
     std::unordered_map<std::string, std::shared_ptr<BufferPoolSession>> buffer_pool_sessions;
     std::unordered_map<std::string, std::shared_ptr<MpscEventQueueSession>> mpsc_event_queue_sessions;
@@ -212,6 +213,8 @@ void Supervisor::recover_process_resources(
 {
     if (dead_process_instance_id.empty())
         return;
+
+    static_cast<void>(state->native_handle_transfers.process_exited(dead_process_instance_id));
 
     std::vector<std::shared_ptr<BufferPoolSession>> affected_sessions;
     std::vector<std::shared_ptr<MpscEventQueueSession>> affected_queues;
@@ -2170,6 +2173,11 @@ core::Status Supervisor::stop()
     timer_service_.reset();
     control_executor_.reset();
     return first_error;
+}
+
+NativeHandleTransferRegistry& Supervisor::native_handle_transfers() noexcept
+{
+    return state_->native_handle_transfers;
 }
 
 } // namespace bakuon::supervisor
