@@ -233,8 +233,11 @@ P0.6a 的设计边界记录于 [ADR 0012](../adr/0012-shared-memory-segment-abi.
 - Claiming/Recovering 中断、Owner 元数据缺失或损坏时隔离 Slot，不尝试猜测并复用。
 - BufferWriteLease / BufferReadLease 在强制回收后校验 state + generation，陈旧 wrapper 不再暴露 payload span。
 - 新增真实子进程持有 Writing Slot 后被终止、wait/reap 后由另一进程恢复的集成测试；原有跨进程数据面测试改用 Owner-aware acquire API。
+- Supervisor 注册并持有 Buffer Pool 对应的共享内存映射与 Pool view；Session 通过稳定 ID 管理，Worker 只能以当前已认证且 Ready 的 Process Instance ID attach。
+- Worker 确认退出并 reap 后，Supervisor 只对其已 attach 的 Buffer Pool Session 调用 `FixedBufferPool::recover_process()`，并解除该进程的 Session attachment；其他存活 Worker 的 Slot 不受影响。
+- Session 仅在无 attached process 时允许 unregister；Supervisor stop 在成功 wait/reap 后完成回收，随后由调用方显式 unregister 释放映射。
 
-**当前限制：** Slot Owner 跟踪和 FixedBufferPool::recover_process() 原语已在本分支实现，但尚未接入 Supervisor 的全局 Pool/Session 管理（调用方必须持有映射，并且只在 Supervisor 确认进程死亡并 reap 后调用）。MPSC producer reservation crash recovery、Native Handle 的远端撤销仍未实现。MPSC 队列发生无法判定的生产者崩溃时必须隔离并重建整个数据面 Session，不得尝试复用可能不一致的队列。
+**当前限制：** Slot Owner 跟踪和 FixedBufferPool::recover_process() 原语已实现；本次 P0.6e 切片增加 Supervisor-owned Buffer Pool Session 注册、映射保活、Worker Process Instance ID attach/detach，以及确认进程退出并 reap 后的自动 Slot 回收。注册项仅覆盖 Buffer Pool 映射，不代表 MPSC 队列已具备崩溃恢复能力。MPSC producer reservation crash recovery、Native Handle 的远端撤销仍未实现。MPSC 队列发生无法判定的生产者崩溃时必须隔离并重建整个数据面 Session，不得尝试复用可能不一致的队列。
 
 验收标准：
 - Owner/Consumer death recovery、幂等性、存活 Lease 保留和 Generation 隔离有测试。
