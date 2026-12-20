@@ -63,6 +63,8 @@ A remote handle is a capability. Closing it while the receiver is still using it
 
 ## Implementation slices and validation
 
+- Initial implementation slice on the working branch: sideband wire version 2 carries a non-zero Transfer ID; `send_tracked()` returns a transfer receipt; receiver metadata validation rejects missing transfer IDs and unsupported wire versions. This does not yet implement receiver registry, cooperative revoke messages, or Supervisor tracking.
+
 1. Version the sideband record and add a non-zero transfer ID plus transfer receipt.
 2. Add a receiver-side RAII handle registry with scoped-use accounting and idempotent release.
 3. Add authenticated Protobuf revoke/release request and acknowledgement fields, with stale-generation and wrong-transfer rejection tests.
