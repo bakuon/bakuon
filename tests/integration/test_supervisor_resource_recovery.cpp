@@ -1,0 +1,190 @@
+#include <bakuon/process/supervisor.hpp>
+
+#include <chrono>
+#include <cstdlib>
+#include <iostream>
+#include <string_view>
+#include <thread>
+
+#if defined(_WIN32)
+#    define NOMINMAX
+#    include <windows.h>
+#else
+#    include <csignal>
+#    include <sys/types.h>
+#    include <unistd.h>
+#endif
+
+namespace {
+
+using namespace std::chrono_literals;
+
+int fail(std::string_view message)
+{
+    std::cerr << "FAIL: " << message << '\n';
+    return EXIT_FAILURE;
+}
+
+bool terminate_worker(unsigned long pid)
+{
+#if defined(_WIN32)
+    const auto process = OpenProcess(PROCESS_TERMINATE, FALSE, static_cast<DWORD>(pid));
+    if (process == nullptr)
+        return false;
+    const auto terminated = TerminateProcess(process, 1) != FALSE;
+    CloseHandle(process);
+    return terminated;
+#else
+    return ::kill(static_cast<pid_t>(pid), SIGKILL) == 0;
+#endif
+}
+
+bool wait_for_replacement(
+    bakuon::supervisor::Supervisor& supervisor,
+    const bakuon::supervisor::WorkerInfo& previous)
+{
+    const auto deadline = std::chrono::steady_clock::now() + 8s;
+    while (std::chrono::steady_clock::now() < deadline) {
+        const auto current = supervisor.worker(previous.id);
+        if (current
+            && current->generation == previous.generation + 1U
+            && !current->process_instance_id.empty()
+            && current->process_instance_id != previous.process_instance_id
+            && current->state == bakuon::supervisor::WorkerState::Ready) {
+            return true;
+        }
+        if (current && current->state == bakuon::supervisor::WorkerState::Failed)
+            return false;
+        std::this_thread::sleep_for(20ms);
+    }
+    return false;
+}
+
+} // namespace
+
+int main(int argc, char** argv)
+{
+    if (argc != 2 || argv[1] == nullptr)
+        return fail("expected the Worker executable path");
+
+    bakuon::supervisor::Supervisor supervisor;
+    auto status = supervisor.start(argv[1], 2U);
+    if (!status)
+        return fail("Supervisor failed to start two Workers");
+
+    const auto first_worker = supervisor.worker("worker-0");
+    const auto second_worker = supervisor.worker("worker-1");
+    if (!first_worker || !second_worker
+        || first_worker->process_instance_id.empty()
+        || second_worker->process_instance_id.empty()) {
+        (void)supervisor.stop();
+        return fail("Worker process identities were not established");
+    }
+
+    auto& registry = supervisor.resource_registry();
+    bakuon::resource::ResourceError error{};
+
+    const auto owner_resource = registry.create(
+        {bakuon::resource::ResourceKind::CpuBuffer, 1U, 0U, 64U,
+         first_worker->process_instance_id, "owner-crash-resource"}, error);
+    if (!owner_resource || !registry.publish(*owner_resource,
+            first_worker->process_instance_id, error)
+        || !registry.grant(*owner_resource, first_worker->process_instance_id,
+            second_worker->process_instance_id, bakuon::resource::Permission::Read, error)) {
+        (void)supervisor.stop();
+        return fail("Could not create and grant the first resource");
+    }
+    auto surviving_lease = registry.acquire(
+        *owner_resource, second_worker->process_instance_id,
+        bakuon::resource::Permission::Read, error);
+    if (!surviving_lease) {
+        (void)supervisor.stop();
+        return fail("Could not acquire the surviving consumer lease");
+    }
+
+    const auto consumer_resource = registry.create(
+        {bakuon::resource::ResourceKind::CpuBuffer, 2U, 0U, 64U,
+         second_worker->process_instance_id, "consumer-crash-resource"}, error);
+    if (!consumer_resource || !registry.publish(*consumer_resource,
+            second_worker->process_instance_id, error)
+        || !registry.grant(*consumer_resource, second_worker->process_instance_id,
+            first_worker->process_instance_id, bakuon::resource::Permission::Read, error)) {
+        (void)supervisor.stop();
+        return fail("Could not create and grant the second resource");
+    }
+    auto reclaimed_lease = registry.acquire(
+        *consumer_resource, first_worker->process_instance_id,
+        bakuon::resource::Permission::Read, error);
+    if (!reclaimed_lease) {
+        (void)supervisor.stop();
+        return fail("Could not acquire the lease owned by the Worker to terminate");
+    }
+
+    if (!terminate_worker(first_worker->pid)
+        || !wait_for_replacement(supervisor, *first_worker)) {
+        (void)supervisor.stop();
+        return fail("Supervisor did not reap and replace the terminated Worker");
+    }
+
+    const auto retiring_snapshot = registry.inspect(*owner_resource);
+    const auto published_snapshot = registry.inspect(*consumer_resource);
+    if (!retiring_snapshot
+        || retiring_snapshot->state != bakuon::resource::ResourceState::Retiring
+        || retiring_snapshot->active_leases != 1U
+        || !static_cast<bool>(*surviving_lease)) {
+        (void)supervisor.stop();
+        return fail("Owner recovery did not preserve the live consumer lease");
+    }
+    if (!published_snapshot
+        || published_snapshot->state != bakuon::resource::ResourceState::Published
+        || published_snapshot->active_leases != 0U
+        || static_cast<bool>(*reclaimed_lease)) {
+        (void)supervisor.stop();
+        return fail("Consumer recovery did not reclaim only the dead process lease");
+    }
+
+    surviving_lease->release();
+    const auto destroyed_snapshot = registry.inspect(*owner_resource);
+    if (!destroyed_snapshot
+        || destroyed_snapshot->state != bakuon::resource::ResourceState::Destroyed) {
+        (void)supervisor.stop();
+        return fail("Retiring owner resource was not destroyed after its last live lease");
+    }
+
+    const auto current_first_worker = supervisor.worker("worker-0");
+    if (!current_first_worker) {
+        (void)supervisor.stop();
+        return fail("Replacement Worker registration disappeared");
+    }
+    const auto stop_resource = registry.create(
+        {bakuon::resource::ResourceKind::CpuBuffer, 3U, 0U, 64U,
+         second_worker->process_instance_id, "supervisor-stop-resource"}, error);
+    if (!stop_resource || !registry.publish(*stop_resource,
+            second_worker->process_instance_id, error)
+        || !registry.grant(*stop_resource, second_worker->process_instance_id,
+            current_first_worker->process_instance_id, bakuon::resource::Permission::Read, error)) {
+        (void)supervisor.stop();
+        return fail("Could not create resource for orderly Supervisor shutdown");
+    }
+    auto shutdown_lease = registry.acquire(
+        *stop_resource, current_first_worker->process_instance_id,
+        bakuon::resource::Permission::Read, error);
+    if (!shutdown_lease) {
+        (void)supervisor.stop();
+        return fail("Could not acquire shutdown recovery lease");
+    }
+
+    status = supervisor.stop();
+    if (!status)
+        return fail("Supervisor did not stop cleanly");
+
+    const auto stopped_resource = registry.inspect(*stop_resource);
+    if (!stopped_resource
+        || stopped_resource->state != bakuon::resource::ResourceState::Destroyed
+        || static_cast<bool>(*shutdown_lease)) {
+        return fail("Supervisor shutdown did not recover both owner and consumer resources");
+    }
+
+    std::cout << "Supervisor process-death resource recovery checks passed\n";
+    return EXIT_SUCCESS;
+}
