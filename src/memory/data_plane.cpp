@@ -1051,6 +1051,7 @@ MpscEventQueue MpscEventQueue::create(
     header.region_size = *region_size;
     header.capacity = capacity;
     header.cells_offset = offset + header.header_size;
+    header.state = static_cast<std::uint64_t>(MpscQueueState::Active);
     std::memcpy(region->data(), &header, sizeof(header));
 
     for (std::uint64_t index = 0U; index < capacity; ++index) {
@@ -1067,7 +1068,8 @@ MpscEventQueue MpscEventQueue::create(
     queue.offset_ = offset;
     auto* const first_cell = reinterpret_cast<detail::MpscEventCell*>(
         queue.region_.data() + static_cast<std::size_t>(queue.header_->cells_offset - offset));
-    if (!atomic_is_lock_free(queue.header_->enqueue_position)
+    if (!atomic_is_lock_free(queue.header_->state)
+        || !atomic_is_lock_free(queue.header_->enqueue_position)
         || !atomic_is_lock_free(queue.header_->dequeue_position)
         || !atomic_is_lock_free(first_cell->sequence)) {
         error = MemoryError::UnsupportedAtomic;
@@ -1096,6 +1098,12 @@ MpscEventQueue MpscEventQueue::open(
         error = MemoryError::CorruptMetadata;
         return queue;
     }
+    const auto queue_state = std::atomic_ref<std::uint64_t>{header.state}.load(
+        std::memory_order_acquire);
+    if (queue_state > static_cast<std::uint64_t>(MpscQueueState::Quarantined)) {
+        error = MemoryError::CorruptMetadata;
+        return queue;
+    }
     auto region = resolve_region(segment, offset, header.region_size);
     if (!region) {
         error = MemoryError::OutOfBounds;
@@ -1106,7 +1114,8 @@ MpscEventQueue MpscEventQueue::open(
     queue.offset_ = offset;
     auto* const first_cell = reinterpret_cast<detail::MpscEventCell*>(
         queue.region_.data() + static_cast<std::size_t>(queue.header_->cells_offset - offset));
-    if (!atomic_is_lock_free(queue.header_->enqueue_position)
+    if (!atomic_is_lock_free(queue.header_->state)
+        || !atomic_is_lock_free(queue.header_->enqueue_position)
         || !atomic_is_lock_free(queue.header_->dequeue_position)
         || !atomic_is_lock_free(first_cell->sequence)) {
         error = MemoryError::UnsupportedAtomic;
@@ -1125,10 +1134,31 @@ std::uint64_t MpscEventQueue::capacity() const noexcept
     return header_ ? header_->capacity : 0U;
 }
 
+bool MpscEventQueue::quarantine() noexcept
+{
+    if (!header_) {
+        return false;
+    }
+    std::atomic_ref<std::uint64_t>{header_->state}.store(
+        static_cast<std::uint64_t>(MpscQueueState::Quarantined),
+        std::memory_order_release);
+    return true;
+}
+
+bool MpscEventQueue::is_quarantined() const noexcept
+{
+    return header_ != nullptr
+        && std::atomic_ref<std::uint64_t>{header_->state}.load(std::memory_order_acquire)
+            == static_cast<std::uint64_t>(MpscQueueState::Quarantined);
+}
+
 QueueStatus MpscEventQueue::try_push(const MemoryEvent& event) noexcept
 {
     if (!header_) {
         return QueueStatus::InvalidArgument;
+    }
+    if (is_quarantined()) {
+        return QueueStatus::Quarantined;
     }
 
     auto enqueue_ref = std::atomic_ref<std::uint64_t>{header_->enqueue_position};
@@ -1167,6 +1197,9 @@ QueueStatus MpscEventQueue::try_pop(MemoryEvent& event) noexcept
 {
     if (!header_) {
         return QueueStatus::InvalidArgument;
+    }
+    if (is_quarantined()) {
+        return QueueStatus::Quarantined;
     }
 
     auto dequeue_ref = std::atomic_ref<std::uint64_t>{header_->dequeue_position};
