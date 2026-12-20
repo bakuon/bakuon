@@ -79,13 +79,13 @@ int main()
     CHECK(opened_events);
 
     {
-        auto cancelled = pool.try_acquire();
+        auto cancelled = pool.try_acquire("unit-writer");
         CHECK(cancelled.has_value());
         CHECK(pool.slot_state(0U) == BufferSlotState::Writing);
     }
     CHECK(pool.available_slots() == pool_slots);
 
-    auto write_lease = pool.try_acquire();
+    auto write_lease = pool.try_acquire("unit-writer");
     CHECK(write_lease.has_value());
     constexpr char message[] = "buffer-pool-publish";
     std::memcpy(write_lease->bytes().data(), message, sizeof(message));
@@ -101,7 +101,7 @@ int main()
     CHECK(popped.length == sizeof(message));
 
     {
-        auto read_lease = pool.try_acquire_read(popped);
+        auto read_lease = pool.try_acquire_read(popped, "unit-reader");
         CHECK(read_lease.has_value());
         CHECK(read_lease->bytes().size() == sizeof(message));
         CHECK(std::memcmp(read_lease->bytes().data(), message, sizeof(message)) == 0);
@@ -109,14 +109,14 @@ int main()
     }
     CHECK(pool.slot_state(popped.slot_index) == BufferSlotState::Free);
 
-    auto next_write = pool.try_acquire();
+    auto next_write = pool.try_acquire("unit-writer");
     CHECK(next_write.has_value());
     const auto next_descriptor = next_write->publish(0U);
     CHECK(next_descriptor.has_value());
     CHECK(next_descriptor->generation > descriptor->generation);
     CHECK(!pool.try_acquire_read(*descriptor).has_value());
     {
-        auto next_read = pool.try_acquire_read(*next_descriptor);
+        auto next_read = pool.try_acquire_read(*next_descriptor, "unit-reader");
         CHECK(next_read.has_value());
         CHECK(next_read->bytes().empty());
     }
@@ -124,11 +124,11 @@ int main()
 
     std::vector<BufferWriteLease> claimed_slots;
     for (std::uint64_t index = 0U; index < pool_slots; ++index) {
-        auto claimed = pool.try_acquire();
+        auto claimed = pool.try_acquire("unit-writer");
         CHECK(claimed.has_value());
         claimed_slots.push_back(std::move(*claimed));
     }
-    CHECK(!pool.try_acquire().has_value());
+    CHECK(!pool.try_acquire("unit-writer").has_value());
     claimed_slots.clear();
     CHECK(pool.available_slots() == pool_slots);
 
@@ -184,6 +184,61 @@ int main()
     }
     MemoryEvent empty_event{};
     CHECK(opened_events.try_pop(empty_event) == QueueStatus::Empty);
+
+    CHECK(!pool.try_acquire("").has_value());
+    CHECK(!pool.try_acquire(std::string(64U, 'x')).has_value());
+
+    {
+        auto dead_writer = pool.try_acquire("dead-writer");
+        CHECK(dead_writer.has_value());
+        const auto descriptor_for_dead_reader = dead_writer->publish(0U);
+        CHECK(descriptor_for_dead_reader.has_value());
+        auto dead_reader = pool.try_acquire_read(*descriptor_for_dead_reader, "dead-reader");
+        CHECK(dead_reader.has_value());
+        const auto recovered_reader = pool.recover_process("dead-reader");
+        CHECK(recovered_reader.has_value());
+        CHECK(recovered_reader->reclaimed_reading_slots == 1U);
+        CHECK(!static_cast<bool>(*dead_reader));
+        CHECK(dead_reader->bytes().empty());
+        dead_reader->release();
+        CHECK(pool.slot_state(descriptor_for_dead_reader->slot_index) == BufferSlotState::Free);
+    }
+
+    {
+        auto dead_writer = pool.try_acquire("dead-writer");
+        CHECK(dead_writer.has_value());
+        const auto recovered_writer = pool.recover_process("dead-writer");
+        CHECK(recovered_writer.has_value());
+        CHECK(recovered_writer->reclaimed_writing_slots == 1U);
+        CHECK(!static_cast<bool>(*dead_writer));
+        CHECK(dead_writer->bytes().empty());
+        auto replacement = pool.try_acquire("replacement-writer");
+        CHECK(replacement.has_value());
+        const auto replacement_descriptor = replacement->publish(0U);
+        CHECK(replacement_descriptor.has_value());
+    }
+
+    {
+        auto dead_publisher = pool.try_acquire("dead-publisher");
+        CHECK(dead_publisher.has_value());
+        const auto abandoned_descriptor = dead_publisher->publish(0U);
+        CHECK(abandoned_descriptor.has_value());
+        const auto recovered_ready = pool.recover_process("dead-publisher");
+        CHECK(recovered_ready.has_value());
+        CHECK(recovered_ready->reclaimed_ready_slots == 1U);
+        CHECK(!pool.try_acquire_read(*abandoned_descriptor, "late-reader").has_value());
+    }
+
+    {
+        auto live_writer = pool.try_acquire("live-writer");
+        CHECK(live_writer.has_value());
+        const auto unrelated_recovery = pool.recover_process("other-process");
+        CHECK(unrelated_recovery.has_value());
+        CHECK(unrelated_recovery->reclaimed_writing_slots == 0U);
+        CHECK(static_cast<bool>(*live_writer));
+    }
+
+    CHECK(!pool.recover_process("").has_value());
 
     CHECK(!FixedBufferPool::required_size(0U, payload_capacity, 64U).has_value());
     CHECK(!SpscRing::required_size(3U).has_value());
