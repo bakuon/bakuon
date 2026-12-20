@@ -1547,17 +1547,18 @@ core::Status Supervisor::register_buffer_pool_session(
                                    "Buffer Pool shared-memory segment could not be opened");
     }
 
+    auto registration = std::make_shared<BufferPoolSession>();
+    registration->id = session_id;
+    registration->segment = std::move(segment);
+
     memory::MemoryError pool_error{};
-    auto pool = memory::FixedBufferPool::open(segment, pool_offset, pool_error);
+    auto pool = memory::FixedBufferPool::open(
+        registration->segment, pool_offset, pool_error);
     if (!pool) {
         return core::Status::error(core::ErrorCode::InvalidArgument,
                                    "Buffer Pool metadata is invalid");
     }
-
-    auto registration = std::make_shared<BufferPoolSession>();
-    registration->id = session_id;
-    registration->segment = std::move(segment);
-    registration->pool = pool;
+    registration->pool = *pool;
 
     std::lock_guard lock(state_->mutex);
     if (!state_->running)
@@ -1594,6 +1595,16 @@ core::Status Supervisor::attach_buffer_pool_session(
     if (worker == state_->workers.end())
         return core::Status::error(core::ErrorCode::Protocol,
                                    "Process identity is not an active authenticated Worker");
+
+    const auto process_session = std::find_if(
+        state_->sessions.begin(), state_->sessions.end(),
+        [process_instance_id](const auto& item) {
+            return item->info.process_instance_id == process_instance_id
+                && item->process.valid();
+        });
+    if (process_session == state_->sessions.end())
+        return core::Status::error(core::ErrorCode::Protocol,
+                                   "Worker process has already been reaped");
 
     const auto session = state_->buffer_pool_sessions.find(std::string{session_id});
     if (session == state_->buffer_pool_sessions.end())
