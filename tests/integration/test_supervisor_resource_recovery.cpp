@@ -86,6 +86,28 @@ int main(int argc, char** argv)
         return fail("Worker process identities were not established");
     }
 
+    auto& transfers = supervisor.native_handle_transfers();
+    supervisor::NativeHandleTransferError transfer_error{};
+    const platform::NativeHandleTransferIdentity pending_transfer{
+        9001U, 1U, first_worker->process_instance_id, 101U};
+    const platform::HandleTransferMetadata pending_metadata{9001U, 1U, 1U, 1U, 101U};
+    const platform::NativeHandleTransferIdentity active_transfer{
+        9002U, 2U, first_worker->process_instance_id, 102U};
+    const platform::HandleTransferMetadata active_metadata{9002U, 2U, 1U, 1U, 102U};
+    const platform::NativeHandleTransferIdentity survivor_transfer{
+        9003U, 1U, second_worker->process_instance_id, 103U};
+    const platform::HandleTransferMetadata survivor_metadata{9003U, 1U, 1U, 1U, 103U};
+    if (!transfers.begin(pending_transfer, pending_metadata, first_worker->id,
+                         first_worker->generation, transfer_error)
+        || !transfers.begin(active_transfer, active_metadata, first_worker->id,
+                            first_worker->generation, transfer_error)
+        || !transfers.activate(active_transfer, transfer_error)
+        || !transfers.begin(survivor_transfer, survivor_metadata, second_worker->id,
+                            second_worker->generation, transfer_error)) {
+        (void)supervisor.stop();
+        return fail("Could not register Supervisor native handle transfer lifecycle records");
+    }
+
     const std::string pool_session_id{"worker-shared-pool"};
     const auto segment_name = std::string{"supervisor-pool-"}
         + bakuon::platform::make_process_instance_id();
@@ -236,6 +258,19 @@ int main(int argc, char** argv)
         || !wait_for_replacement(supervisor, *first_worker)) {
         (void)supervisor.stop();
         return fail("Supervisor did not reap and replace the terminated Worker");
+    }
+
+    const auto pending_after_reap = transfers.inspect(pending_transfer);
+    const auto active_after_reap = transfers.inspect(active_transfer);
+    const auto surviving_transfer = transfers.inspect(survivor_transfer);
+    if (!pending_after_reap
+        || pending_after_reap->state != supervisor::NativeHandleTransferState::ProcessExited
+        || !active_after_reap
+        || active_after_reap->state != supervisor::NativeHandleTransferState::ProcessExited
+        || !surviving_transfer
+        || surviving_transfer->state != supervisor::NativeHandleTransferState::Pending) {
+        (void)supervisor.stop();
+        return fail("Confirmed Worker reap did not isolate its native handle transfer records");
     }
 
     const auto retiring_snapshot = registry.inspect(*owner_resource);
