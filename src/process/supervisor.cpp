@@ -212,7 +212,7 @@ void Supervisor::recover_process_resources(
             return;
         for (const auto& [session_id, session] : state->buffer_pool_sessions) {
             static_cast<void>(session_id);
-            if (session->process_instance_ids.erase(process_id) != 0U)
+            if (session->process_instance_ids.contains(process_id))
                 affected_sessions.push_back(session);
         }
     }
@@ -222,6 +222,8 @@ void Supervisor::recover_process_resources(
 
     {
         std::lock_guard lock(state->mutex);
+        for (const auto& session : affected_sessions)
+            session->process_instance_ids.erase(process_id);
         state->recovering_processes.erase(process_id);
     }
 }
@@ -1623,6 +1625,19 @@ core::Status Supervisor::detach_buffer_pool_session(
                                    "Buffer Pool session or process identity is empty");
 
     std::lock_guard lock(state_->mutex);
+    if (state_->recovering_processes.contains(std::string{process_instance_id}))
+        return core::Status::error(core::ErrorCode::Cancelled,
+                                   "Process recovery is in progress");
+    const auto process_session = std::find_if(
+        state_->sessions.begin(), state_->sessions.end(),
+        [process_instance_id](const auto& item) {
+            return item->info.process_instance_id == process_instance_id
+                && item->process.valid() && item->process.running();
+        });
+    if (process_session == state_->sessions.end())
+        return core::Status::error(core::ErrorCode::Cancelled,
+                                   "Only a live Worker may detach from a Buffer Pool session");
+
     const auto session = state_->buffer_pool_sessions.find(std::string{session_id});
     if (session == state_->buffer_pool_sessions.end())
         return core::Status::error(core::ErrorCode::NotFound,
