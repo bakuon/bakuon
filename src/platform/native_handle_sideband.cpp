@@ -1,6 +1,10 @@
 #include <bakuon/platform/native_handle_sideband.hpp>
 
+#include <algorithm>
+#include <atomic>
+#include <climits>
 #include <string>
+#include <thread>
 #include <utility>
 
 #if defined(_WIN32)
@@ -10,6 +14,7 @@
 #    include <cerrno>
 #    include <cstring>
 #    include <fcntl.h>
+#    include <poll.h>
 #    include <sys/socket.h>
 #    include <sys/stat.h>
 #    include <sys/un.h>
@@ -118,16 +123,40 @@ std::optional<NativeHandleSidebandListener> NativeHandleSidebandListener::listen
 }
 
 std::optional<NativeHandle> NativeHandleSidebandListener::accept(
-    NativeHandleSidebandError& error)
+    NativeHandleSidebandError& error,
+    std::chrono::milliseconds timeout)
 {
     error = NativeHandleSidebandError::None;
-    if (!impl_ || impl_->accepted) {
+    if (timeout.count() < 0 || !impl_ || impl_->accepted) {
         error = NativeHandleSidebandError::AcceptFailed;
         return std::nullopt;
     }
 #if defined(_WIN32)
-    if (!ConnectNamedPipe(impl_->pending, nullptr)
-        && GetLastError() != ERROR_PIPE_CONNECTED) {
+    const auto pending = impl_->pending;
+    std::atomic<DWORD> connect_error{ERROR_SUCCESS};
+    std::thread accept_thread{[pending, &connect_error] {
+        if (!ConnectNamedPipe(pending, nullptr)) {
+            const auto result = GetLastError();
+            if (result != ERROR_PIPE_CONNECTED)
+                connect_error.store(result);
+        }
+    }};
+    const auto bounded_timeout = std::min<std::int64_t>(
+        timeout.count(), static_cast<std::int64_t>(MAXDWORD - 1U));
+    const auto wait_result = WaitForSingleObject(
+        accept_thread.native_handle(), static_cast<DWORD>(bounded_timeout));
+    if (wait_result == WAIT_TIMEOUT || wait_result == WAIT_FAILED) {
+        static_cast<void>(CancelSynchronousIo(accept_thread.native_handle()));
+        accept_thread.join();
+        impl_->accepted = true;
+        error = wait_result == WAIT_TIMEOUT
+            ? NativeHandleSidebandError::Timeout
+            : NativeHandleSidebandError::AcceptFailed;
+        return std::nullopt;
+    }
+    accept_thread.join();
+    if (connect_error.load() != ERROR_SUCCESS) {
+        impl_->accepted = true;
         error = NativeHandleSidebandError::AcceptFailed;
         return std::nullopt;
     }
@@ -135,6 +164,21 @@ std::optional<NativeHandle> NativeHandleSidebandListener::accept(
     impl_->accepted = true;
     return NativeHandle{reinterpret_cast<std::intptr_t>(accepted)};
 #else
+    pollfd descriptor{impl_->listener, POLLIN, 0};
+    const auto bounded_timeout = std::min<std::int64_t>(timeout.count(), INT_MAX);
+    int poll_result{};
+    do {
+        poll_result = ::poll(&descriptor, 1, static_cast<int>(bounded_timeout));
+    } while (poll_result < 0 && errno == EINTR);
+    if (poll_result == 0) {
+        impl_->accepted = true;
+        error = NativeHandleSidebandError::Timeout;
+        return std::nullopt;
+    }
+    if (poll_result < 0 || (descriptor.revents & (POLLERR | POLLHUP | POLLNVAL)) != 0) {
+        error = NativeHandleSidebandError::AcceptFailed;
+        return std::nullopt;
+    }
     int accepted{};
     do {
         accepted = ::accept(impl_->listener, nullptr, nullptr);
@@ -211,6 +255,7 @@ const char* to_string(NativeHandleSidebandError error) noexcept
     case NativeHandleSidebandError::ConnectFailed: return "sideband endpoint connection failed";
     case NativeHandleSidebandError::AcceptFailed: return "sideband endpoint accept failed";
     case NativeHandleSidebandError::Unsupported: return "unsupported";
+    case NativeHandleSidebandError::Timeout: return "sideband endpoint accept timed out";
     }
     return "unknown";
 }
