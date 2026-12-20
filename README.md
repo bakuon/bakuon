@@ -6,7 +6,7 @@ C++20 cross-platform multi-process desktop runtime. The repository is bootstrapp
 
 - P0 Async IPC and P0.1–P0.5 are accepted, including Supervisor/Worker lifecycle, heartbeat, identity fencing, reconnect/restart policy, dynamic Worker membership and cross-platform lifecycle validation.
 - P0.6a–P0.6d are implemented and merged into `editor`: versioned shared-memory segments, fixed Buffer Pool/SPSC/MPSC primitives, Resource Registry/Lease, Native Handle RAII and Handle Broker.
-- P0.6e is in progress. ResourceRegistry process-death recovery, Buffer Pool slot-owner recovery, Supervisor-owned Buffer Pool sessions, and fail-closed MPSC Queue Session quarantine after confirmed Worker reap are implemented on current `editor`. Native Handle remote revocation/cleanup and final multiprocess fault/stress acceptance remain outstanding.
+- P0.6e is in progress. ResourceRegistry process-death recovery, Buffer Pool slot-owner recovery, Supervisor-owned Buffer Pool sessions, and fail-closed MPSC Queue Session quarantine after confirmed Worker reap are implemented in this P0.6e work branch. Native Handle remote revocation/cleanup and final multiprocess fault/stress acceptance remain outstanding.
 - P1 graphics/RHI/GPU sharing, P2 Qt frontend and plugin runtime, and P3 native interaction remain unstarted.
 
 ## Requirements
