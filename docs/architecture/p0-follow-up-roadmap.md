@@ -218,7 +218,7 @@ P0.6a 的设计边界记录于 [ADR 0012](../adr/0012-shared-memory-segment-abi.
 
 ### P0.6e — Owner Crash Recovery and Resource Reclamation（实施中）
 
-设计边界记录于 [ADR 0017](../adr/0017-process-death-resource-recovery.md)；共享 Slot Owner 与恢复记录于 [ADR 0018](../adr/0018-shared-buffer-slot-owner-recovery.md)。；MPSC Queue Session quarantine 记录于 [ADR 0020](../adr/0020-mpsc-event-queue-session-quarantine.md)。
+设计边界记录于 [ADR 0017](../adr/0017-process-death-resource-recovery.md)；共享 Slot Owner 与恢复记录于 [ADR 0018](../adr/0018-shared-buffer-slot-owner-recovery.md)；MPSC Queue Session quarantine 记录于 [ADR 0020](../adr/0020-mpsc-event-queue-session-quarantine.md)。
 
 - 新增 `ResourceRegistry::recover_process(ProcessInstanceId)` 回收原语；Supervisor 持有权威 Registry，并在确认进程退出并 reap 后自动调用。
 - 进程监控替换路径与正常 `Supervisor::stop()` 路径均在成功 wait/reap 后触发恢复；以 Process Instance ID 为身份，不以 PID 作为资源归属键。
