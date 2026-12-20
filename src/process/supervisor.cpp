@@ -545,7 +545,11 @@ void Supervisor::reconnect_monitor(
 
     const auto schedule_restart = [&state, &executor](
         const std::shared_ptr<WorkerSession>& session, int exit_code) {
-        const auto dead_process_instance_id = session->info.process_instance_id;
+        std::string dead_process_instance_id;
+        {
+            std::lock_guard lock(state->mutex);
+            dead_process_instance_id = session->info.process_instance_id;
+        }
         if (!dead_process_instance_id.empty()) {
             static_cast<void>(state->resource_registry.recover_process(
                 dead_process_instance_id));
@@ -1789,9 +1793,14 @@ core::Status Supervisor::stop()
         }
 
         if (wait_status) {
-            if (!session->info.process_instance_id.empty()) {
+            std::string dead_process_instance_id;
+            {
+                std::lock_guard lock(state_->mutex);
+                dead_process_instance_id = session->info.process_instance_id;
+            }
+            if (!dead_process_instance_id.empty()) {
                 static_cast<void>(state_->resource_registry.recover_process(
-                    session->info.process_instance_id));
+                    dead_process_instance_id));
             }
             session->process = platform::Process{};
         } else if (first_error) {
