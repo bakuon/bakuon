@@ -154,7 +154,7 @@ std::optional<NativeHandle> connect_native_handle_sideband(
     std::string_view endpoint, NativeHandleSidebandError& error)
 {
     error = NativeHandleSidebandError::None;
-    if (endpoint.empty()) {
+    if (endpoint.empty() || endpoint.find('\0') != std::string_view::npos) {
         error = NativeHandleSidebandError::InvalidEndpoint;
         return std::nullopt;
     }
