@@ -1563,7 +1563,7 @@ core::Status Supervisor::register_buffer_pool_session(
         return core::Status::error(core::ErrorCode::InvalidArgument,
                                    "Buffer Pool metadata is invalid");
     }
-    registration->pool = *pool;
+    registration->pool = std::move(pool);
 
     std::lock_guard lock(state_->mutex);
     if (!state_->running)
