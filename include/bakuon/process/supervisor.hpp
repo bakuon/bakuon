@@ -16,6 +16,8 @@
 #include <thread>
 #include <vector>
 
+namespace bakuon::memory { class SharedMemorySegment; }
+
 namespace bakuon::supervisor {
 
 struct WorkerSpec final
@@ -79,10 +81,26 @@ public:
     [[nodiscard]] core::Status recover_worker(std::string_view worker_id);
     // The Supervisor owns the authoritative registry; callers use authenticated Process Instance IDs.
     [[nodiscard]] resource::ResourceRegistry& resource_registry() noexcept;
+    [[nodiscard]] core::Status register_buffer_pool_session(
+        std::string_view session_id,
+        std::string_view segment_name,
+        std::size_t segment_size,
+        std::uint64_t pool_offset);
+    [[nodiscard]] core::Status attach_buffer_pool_session(
+        std::string_view session_id,
+        std::string_view process_instance_id);
+    [[nodiscard]] core::Status detach_buffer_pool_session(
+        std::string_view session_id,
+        std::string_view process_instance_id);
+    [[nodiscard]] core::Status unregister_buffer_pool_session(std::string_view session_id);
 
 private:
     struct WorkerSession;
+    struct BufferPoolSession;
     struct SharedState;
+    static void recover_process_resources(
+        const std::shared_ptr<SharedState>& state,
+        std::string_view dead_process_instance_id);
 
     static constexpr std::chrono::milliseconds kHeartbeatInterval{500};
     static constexpr std::chrono::milliseconds kHeartbeatTimeout{1000};
