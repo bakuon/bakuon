@@ -17,6 +17,7 @@ inline constexpr std::uint64_t kBufferPoolMagic = 0x42414B554F4E4250ULL;
 inline constexpr std::uint64_t kSpscRingMagic = 0x42414B5553505343ULL;
 inline constexpr std::uint64_t kMpscEventQueueMagic = 0x42414B554D505343ULL;
 inline constexpr std::uint32_t kDataPlaneLayoutVersion = 2U;
+inline constexpr std::uint32_t kMpscEventQueueLayoutVersion = 3U;
 
 static_assert(std::atomic_ref<std::uint64_t>::is_always_lock_free,
               "P0.6b requires lock-free 64-bit atomic_ref on supported targets");
