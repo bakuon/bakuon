@@ -3,6 +3,7 @@
 #include <bakuon/core/result.hpp>
 #include <bakuon/ipc/local_channel.hpp>
 #include <bakuon/process/restart_policy.hpp>
+#include <bakuon/process/native_handle_transfer_registry.hpp>
 #include <bakuon/resource/resource_registry.hpp>
 
 #include <chrono>
@@ -79,6 +80,8 @@ public:
     [[nodiscard]] core::Status recover_worker(std::string_view worker_id);
     // The Supervisor owns the authoritative registry; callers use authenticated Process Instance IDs.
     [[nodiscard]] resource::ResourceRegistry& resource_registry() noexcept;
+    // Transfer lifecycle records remain Supervisor-owned and are reconciled after confirmed process reap.
+    [[nodiscard]] NativeHandleTransferRegistry& native_handle_transfers() noexcept;
     [[nodiscard]] core::Status register_buffer_pool_session(
         std::string_view session_id,
         std::string_view segment_name,
