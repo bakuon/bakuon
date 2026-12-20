@@ -31,7 +31,7 @@ int main()
     if (registry.begin(identity, metadata, "renderer-a", 4U, error)
         || error != supervisor::NativeHandleTransferError::Duplicate)
         return fail("duplicate transfer identity was accepted");
-    if (!registry.begin_revoke(identity, error)
+    if (registry.begin_revoke(identity, error)
         || error != supervisor::NativeHandleTransferError::InvalidState)
         return fail("pending transfer was allowed to revoke");
 
