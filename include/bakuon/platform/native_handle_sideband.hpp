@@ -2,6 +2,7 @@
 
 #include <bakuon/platform/native_handle.hpp>
 
+#include <chrono>
 #include <memory>
 #include <optional>
 #include <string_view>
@@ -28,7 +29,8 @@ public:
 
     [[nodiscard]] static std::optional<NativeHandleSidebandListener> listen(
         std::string_view endpoint, NativeHandleSidebandError& error);
-    [[nodiscard]] std::optional<NativeHandle> accept(NativeHandleSidebandError& error);
+    [[nodiscard]] std::optional<NativeHandle> accept(NativeHandleSidebandError& error,
+        std::chrono::milliseconds timeout = std::chrono::seconds{5});
 
 private:
     struct Impl;
