@@ -2,6 +2,7 @@
 
 #include <bakuon/platform/handle_broker.hpp>
 
+#include <cstddef>
 #include <cstdint>
 #include <memory>
 #include <optional>
@@ -77,7 +78,7 @@ public:
 
     [[nodiscard]] bool release(
         const NativeHandleTransferIdentity& identity,
-        NativeHandleRegistryError& error) noexcept;
+        NativeHandleRegistryError& error);
 
     [[nodiscard]] std::size_t transfer_count() const noexcept;
 
