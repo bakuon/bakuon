@@ -67,7 +67,7 @@ constexpr std::uint64_t kMaximumAlignment = 1U << 20U;
 [[nodiscard]] bool valid_process_instance_id(std::string_view value) noexcept
 {
     return !value.empty() && value.size() < 64U
-        && value.find('\\0') == std::string_view::npos;
+        && value.find(char{0}) == std::string_view::npos;
 }
 
 void set_slot_owner(
@@ -101,7 +101,7 @@ void clear_slot_owner(detail::BufferSlotMetadata& metadata) noexcept
 
     std::array<char, 64U> owner{};
     std::memcpy(owner.data(), encoded.data(), owner.size());
-    if (std::find(owner.begin(), owner.end(), '\\0') == owner.end()) {
+    if (std::find(owner.begin(), owner.end(), char{0}) == owner.end()) {
         return std::nullopt;
     }
     return owner;
@@ -748,7 +748,7 @@ std::optional<BufferPoolRecoveryReport> FixedBufferPool::recover_process(
             continue;
         }
 
-        const auto owner_end = std::find(owner->begin(), owner->end(), '\\0');
+        const auto owner_end = std::find(owner->begin(), owner->end(), char{0});
         if (owner_end == owner->begin()) {
             auto expected = state_value;
             if (state_ref.compare_exchange_strong(
@@ -793,7 +793,7 @@ std::optional<BufferPoolRecoveryReport> FixedBufferPool::recover_process(
             continue;
         }
         const auto confirmed_end =
-            std::find(confirmed_owner->begin(), confirmed_owner->end(), '\\0');
+            std::find(confirmed_owner->begin(), confirmed_owner->end(), char{0});
         const std::string_view confirmed_id{
             confirmed_owner->data(),
             static_cast<std::size_t>(confirmed_end - confirmed_owner->begin())};
