@@ -291,13 +291,7 @@ std::span<std::byte> BufferWriteLease::bytes() noexcept
 
 std::optional<BufferDescriptor> BufferWriteLease::publish(std::uint64_t length) noexcept
 {
-    if (!metadata_ || length > capacity_) {
-        return std::nullopt;
-    }
-
-    const auto current_generation =
-        std::atomic_ref<std::uint64_t>{metadata_->generation}.load(std::memory_order_relaxed);
-    if (current_generation != generation_) {
+    if (!*this || length > capacity_) {
         cancel();
         return std::nullopt;
     }
@@ -739,10 +733,23 @@ std::optional<BufferPoolRecoveryReport> FixedBufferPool::recover_process(
         }
 
         const auto owner = slot_owner(*metadata);
-        const auto owner_end = owner
-            ? std::find(owner->begin(), owner->end(), '\\0')
-            : std::array<char, 64U>::const_iterator{};
-        if (!owner || owner_end == owner->begin()) {
+        if (!owner) {
+            auto expected = state_value;
+            if (state_ref.compare_exchange_strong(
+                    expected,
+                    static_cast<std::uint64_t>(BufferSlotState::Recovering),
+                    std::memory_order_acq_rel,
+                    std::memory_order_relaxed)) {
+                state_ref.store(
+                    static_cast<std::uint64_t>(BufferSlotState::Retired),
+                    std::memory_order_release);
+            }
+            ++report.quarantined_slots;
+            continue;
+        }
+
+        const auto owner_end = std::find(owner->begin(), owner->end(), '\\0');
+        if (owner_end == owner->begin()) {
             auto expected = state_value;
             if (state_ref.compare_exchange_strong(
                     expected,
