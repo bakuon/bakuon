@@ -27,29 +27,36 @@ namespace {
 struct WireHeader final {
     std::uint64_t resource_id{};
     std::uint64_t generation{};
+    std::uint64_t transfer_id{};
     std::uint32_t handle_kind{};
     std::uint32_t access_mask{};
+    std::uint32_t wire_version{};
+    std::uint32_t reserved{};
     std::uint64_t remote_handle{};
 };
 
-static_assert(sizeof(WireHeader) == 32U);
+constexpr std::uint32_t kHandleTransferWireVersion = 2U;
+static_assert(sizeof(WireHeader) == 40U);
 
 [[nodiscard]] bool valid_metadata(const HandleTransferMetadata& metadata) noexcept
 {
     return metadata.resource_id != 0U && metadata.generation != 0U
-        && metadata.handle_kind != 0U && metadata.access_mask != 0U;
+        && metadata.transfer_id != 0U && metadata.handle_kind != 0U
+        && metadata.access_mask != 0U;
 }
 
 [[nodiscard]] WireHeader make_wire_header(
     const HandleTransferMetadata& metadata, std::uint64_t remote_handle = 0U) noexcept
 {
-    return {metadata.resource_id, metadata.generation, metadata.handle_kind,
-            metadata.access_mask, remote_handle};
+    return {metadata.resource_id, metadata.generation, metadata.transfer_id,
+            metadata.handle_kind, metadata.access_mask, kHandleTransferWireVersion,
+            0U, remote_handle};
 }
 
 [[nodiscard]] HandleTransferMetadata read_metadata(const WireHeader& header) noexcept
 {
-    return {header.resource_id, header.generation, header.handle_kind, header.access_mask};
+    return {header.resource_id, header.generation, header.handle_kind,
+            header.access_mask, header.transfer_id};
 }
 
 #if defined(_WIN32)
@@ -149,7 +156,7 @@ NativeHandle HandleBroker::duplicate(
 #endif
 }
 
-bool HandleBroker::send(
+std::optional<HandleTransferReceipt> HandleBroker::send_tracked(
     const NativeHandle& transport,
     const NativeHandle& source,
     const NativeHandle& target_process,
@@ -159,30 +166,30 @@ bool HandleBroker::send(
     error = HandleBrokerError::None;
     if (!transport.valid() || !source.valid()) {
         error = HandleBrokerError::InvalidHandle;
-        return false;
+        return std::nullopt;
     }
     if (!valid_metadata(metadata)) {
         error = HandleBrokerError::InvalidMetadata;
-        return false;
+        return std::nullopt;
     }
 
 #if defined(_WIN32)
     if (!target_process.valid()) {
         error = HandleBrokerError::InvalidHandle;
-        return false;
+        return std::nullopt;
     }
     HANDLE remote_handle{};
     if (!DuplicateHandle(GetCurrentProcess(), reinterpret_cast<HANDLE>(source.get()),
                          reinterpret_cast<HANDLE>(target_process.get()), &remote_handle,
                          0, FALSE, DUPLICATE_SAME_ACCESS)) {
         error = HandleBrokerError::DuplicateFailed;
-        return false;
+        return std::nullopt;
     }
     const auto remote_value = static_cast<std::uint64_t>(
         reinterpret_cast<std::uintptr_t>(remote_handle));
     const auto header = make_wire_header(metadata, remote_value);
     if (write_exact(reinterpret_cast<HANDLE>(transport.get()), &header, sizeof(header)))
-        return true;
+        return HandleTransferReceipt{metadata, remote_value};
 
     HANDLE discarded{};
     (void)DuplicateHandle(reinterpret_cast<HANDLE>(target_process.get()), remote_handle,
@@ -191,7 +198,7 @@ bool HandleBroker::send(
     if (discarded)
         CloseHandle(discarded);
     error = HandleBrokerError::TransferFailed;
-    return false;
+    return std::nullopt;
 #else
     static_cast<void>(target_process);
     const auto header = make_wire_header(metadata);
@@ -213,7 +220,7 @@ bool HandleBroker::send(
     if (::setsockopt(static_cast<int>(transport.get()), SOL_SOCKET, SO_NOSIGPIPE,
                      &no_sigpipe, sizeof(no_sigpipe)) != 0) {
         error = HandleBrokerError::TransferFailed;
-        return false;
+        return std::nullopt;
     }
 #endif
     ssize_t count{};
@@ -222,17 +229,27 @@ bool HandleBroker::send(
     } while (count < 0 && errno == EINTR);
     if (count <= 0) {
         error = HandleBrokerError::TransferFailed;
-        return false;
+        return std::nullopt;
     }
     if (static_cast<std::size_t>(count) < sizeof(header)
         && !write_exact(static_cast<int>(transport.get()),
                         reinterpret_cast<const std::byte*>(&header) + count,
                         sizeof(header) - static_cast<std::size_t>(count))) {
         error = HandleBrokerError::TransferFailed;
-        return false;
+        return std::nullopt;
     }
-    return true;
+    return HandleTransferReceipt{metadata, 0U};
 #endif
+}
+
+bool HandleBroker::send(
+    const NativeHandle& transport,
+    const NativeHandle& source,
+    const NativeHandle& target_process,
+    const HandleTransferMetadata& metadata,
+    HandleBrokerError& error) noexcept
+{
+    return send_tracked(transport, source, target_process, metadata, error).has_value();
 }
 
 std::optional<ReceivedNativeHandle> HandleBroker::receive(
@@ -301,6 +318,10 @@ std::optional<ReceivedNativeHandle> HandleBroker::receive(
     NativeHandle received{descriptor};
 #endif
 
+    if (header.wire_version != kHandleTransferWireVersion || header.reserved != 0U) {
+        error = HandleBrokerError::ReceiveFailed;
+        return std::nullopt;
+    }
     const auto metadata = read_metadata(header);
     if (!valid_metadata(metadata)) {
         error = HandleBrokerError::InvalidMetadata;
