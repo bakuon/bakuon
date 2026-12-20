@@ -67,9 +67,11 @@ int main()
     duplicate.reset(duplicate_value);
     CHECK(duplicate.valid());
 
-    const bakuon::platform::HandleTransferMetadata metadata{42U, 7U, 1U, 3U};
-    CHECK(bakuon::platform::HandleBroker::send(
-        send_channel, source, target, metadata, error));
+    const bakuon::platform::HandleTransferMetadata metadata{42U, 7U, 1U, 3U, 99U};
+    const auto receipt = bakuon::platform::HandleBroker::send_tracked(
+        send_channel, source, target, metadata, error);
+    CHECK(receipt.has_value());
+    CHECK(receipt->metadata.transfer_id == metadata.transfer_id);
     CHECK(error == bakuon::platform::HandleBrokerError::None);
     source.reset();
     CHECK(!source.valid());
@@ -80,6 +82,7 @@ int main()
     CHECK(received->metadata.generation == metadata.generation);
     CHECK(received->metadata.handle_kind == metadata.handle_kind);
     CHECK(received->metadata.access_mask == metadata.access_mask);
+    CHECK(received->metadata.transfer_id == metadata.transfer_id);
 
 #if defined(_WIN32)
     const char duplicate_payload[] = "duplicate";
