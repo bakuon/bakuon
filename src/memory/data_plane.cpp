@@ -207,7 +207,7 @@ template <typename Header>
 {
     const auto expected_cells_offset = checked_add(offset, header.header_size);
     if (header.magic != kMpscEventQueueMagic
-        || header.layout_version != kDataPlaneLayoutVersion
+        || header.layout_version != kMpscEventQueueLayoutVersion
         || header.header_size != sizeof(detail::MpscEventQueueHeader)
         || !valid_queue_capacity(header.capacity)
         || !expected_cells_offset
@@ -1046,7 +1046,7 @@ MpscEventQueue MpscEventQueue::create(
 
     detail::MpscEventQueueHeader header{};
     header.magic = kMpscEventQueueMagic;
-    header.layout_version = kDataPlaneLayoutVersion;
+    header.layout_version = kMpscEventQueueLayoutVersion;
     header.header_size = sizeof(detail::MpscEventQueueHeader);
     header.region_size = *region_size;
     header.capacity = capacity;
