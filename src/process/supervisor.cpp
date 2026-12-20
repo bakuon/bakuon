@@ -1628,6 +1628,9 @@ core::Status Supervisor::detach_buffer_pool_session(
                                    "Buffer Pool session or process identity is empty");
 
     std::lock_guard lock(state_->mutex);
+    if (!state_->running)
+        return core::Status::error(core::ErrorCode::Cancelled,
+                                   "Buffer Pool detach requires a running Supervisor");
     if (state_->recovering_processes.contains(std::string{process_instance_id}))
         return core::Status::error(core::ErrorCode::Cancelled,
                                    "Process recovery is in progress");
