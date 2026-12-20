@@ -2,17 +2,11 @@
 
 #include <cstdlib>
 #include <iostream>
+#include <optional>
 #include <string>
 #include <thread>
 
 #include <bakuon/platform/platform.hpp>
-
-#if defined(_WIN32)
-#    define NOMINMAX
-#    include <windows.h>
-#else
-#    include <unistd.h>
-#endif
 
 #define CHECK(condition) do { if (!(condition)) { std::cerr << "FAIL: " #condition " at " << __LINE__ << '\\n'; return EXIT_FAILURE; } } while (false)
 
