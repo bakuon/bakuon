@@ -242,7 +242,7 @@ P0.6a 的设计边界记录于 [ADR 0012](../adr/0012-shared-memory-segment-abi.
 - Worker 确认退出并 reap 后，Supervisor 将其已 attach 的 MPSC Queue Session 标记为 Quarantined；try_push/try_pop 在观察到隔离状态后返回 QueueStatus::Quarantined。
 - 该策略不尝试恢复单个 reservation；任何已 attach Worker 的死亡都会保守地隔离整个关联 Queue Session。重建必须在所有参与者停止访问后注销旧 Session，并在新共享内存区域注册新队列。
 
-**当前限制：** MPSC reservation 本身仍不可恢复；当前实现只提供 fail-closed 的 Session quarantine 与显式重建边界，不记录单个 reservation 的 Owner。已 attach 进程在确认退出并 reap 后触发隔离；heartbeat timeout 或 IPC disconnect 不触发。Native Handle 远端撤销/清理仍未实现。ADR 0021 已提出接收方协作释放、Transfer ID、Supervisor 跟踪和 confirmed-reap 兜底契约；当前工作分支已实现 sideband wire version 2、非零 Transfer ID、send_tracked() receipt 与接收端版本/身份字段校验。接收方 RAII 注册表、协作撤销协议、Supervisor 跟踪及四平台多进程验证仍未完成；ADR 仍为 Proposed。
+**当前限制：** MPSC reservation 本身仍不可恢复；当前实现只提供 fail-closed 的 Session quarantine 与显式重建边界，不记录单个 reservation 的 Owner。已 attach 进程在确认退出并 reap 后触发隔离；heartbeat timeout 或 IPC disconnect 不触发。Native Handle 远端撤销/清理仍未实现。ADR 0021 定义接收方协作释放、Transfer ID、Supervisor 跟踪和 confirmed-reap 兜底契约；ADR 0022 记录接收方 RAII 注册表。当前分支已实现接收方 NativeHandleRegistry：以 Resource ID/Generation/Process Instance ID/Transfer ID 为键，接管 NativeHandle 所有权，提供 move-only scoped borrow、活跃借用保护、幂等 release 和 tombstone 防重放。Worker 接收流程集成、认证 Release/Revoke 协议、Supervisor 跟踪、confirmed-reap 清理及四平台多进程验证仍未完成；ADR 0021/0022 保持 Proposed。
 
 验收标准：
 - Owner/Consumer death recovery、幂等性、存活 Lease 保留和 Generation 隔离有测试。
