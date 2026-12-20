@@ -265,6 +265,18 @@ if(BAKUON_BUILD_TESTS)
     add_test(NAME bakuon.platform.handle_broker COMMAND bakuon-handle-broker-tests)
     set_tests_properties(bakuon.platform.handle_broker PROPERTIES TIMEOUT 15)
 
+    add_executable(bakuon-memory-slot-recovery-integration
+                   tests/integration/test_shared_memory_slot_recovery.cpp)
+    target_link_libraries(
+        bakuon-memory-slot-recovery-integration
+        PRIVATE bakuon::memory bakuon::platform bakuon::warnings
+    )
+    add_test(
+        NAME bakuon.memory.slot_recovery.integration
+        COMMAND bakuon-memory-slot-recovery-integration
+    )
+    set_tests_properties(bakuon.memory.slot_recovery.integration PROPERTIES TIMEOUT 15)
+
     add_executable(bakuon-memory-data-plane-integration
                    tests/integration/test_shared_memory_data_plane.cpp)
     target_link_libraries(
