@@ -37,6 +37,7 @@ int main()
 
     NativeHandleRegistry registry;
     NativeHandleRegistryError error{};
+    HandleBrokerError broker_error{};
     const NativeHandleTransferIdentity identity{101U, 9U, "worker-instance-a", 77U};
     const HandleTransferMetadata metadata{101U, 9U, 2U, 3U, 77U};
 
@@ -53,7 +54,7 @@ int main()
     CHECK(error == NativeHandleRegistryError::InUse);
     CHECK(borrow->valid());
 
-    auto duplicate = HandleBroker::duplicate(write_handle, *new HandleBrokerError{});
+    auto duplicate = HandleBroker::duplicate(write_handle, broker_error);
     CHECK(duplicate.valid());
     CHECK(!registry.register_handle(identity, metadata, std::move(duplicate), error));
     CHECK(error == NativeHandleRegistryError::DuplicateTransfer);
@@ -64,6 +65,14 @@ int main()
     CHECK(!registry.acquire(wrong_process, error).has_value());
     CHECK(error == NativeHandleRegistryError::NotFound);
 
+    auto wrong_generation = identity;
+    ++wrong_generation.generation;
+    auto mismatched_handle = HandleBroker::duplicate(write_handle, broker_error);
+    CHECK(mismatched_handle.valid());
+    CHECK(!registry.register_handle(
+        wrong_generation, metadata, std::move(mismatched_handle), error));
+    CHECK(error == NativeHandleRegistryError::InvalidMetadata);
+
     borrow->reset();
     CHECK(!borrow->valid());
     CHECK(registry.release(identity, error));
@@ -73,15 +82,10 @@ int main()
     CHECK(!registry.acquire(identity, error).has_value());
     CHECK(error == NativeHandleRegistryError::Released);
 
-    auto wrong_generation = identity;
-    ++wrong_generation.generation;
-    CHECK(!registry.register_handle(wrong_generation, metadata, NativeHandle{}, error));
-    CHECK(error == NativeHandleRegistryError::InvalidHandle);
-
     const NativeHandleTransferIdentity concurrent_identity{
         102U, 1U, "worker-instance-a", 78U};
     const HandleTransferMetadata concurrent_metadata{102U, 1U, 2U, 1U, 78U};
-    auto concurrent_handle = HandleBroker::duplicate(write_handle, *new HandleBrokerError{});
+    auto concurrent_handle = HandleBroker::duplicate(write_handle, broker_error);
     CHECK(concurrent_handle.valid());
     CHECK(registry.register_handle(
         concurrent_identity, concurrent_metadata, std::move(concurrent_handle), error));
