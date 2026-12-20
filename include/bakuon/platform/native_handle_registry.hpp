@@ -7,6 +7,7 @@
 #include <memory>
 #include <optional>
 #include <string>
+#include <string_view>
 
 namespace bakuon::platform {
 
@@ -69,6 +70,11 @@ public:
         const NativeHandleTransferIdentity& identity,
         const HandleTransferMetadata& metadata,
         NativeHandle handle,
+        NativeHandleRegistryError& error);
+
+    [[nodiscard]] std::optional<NativeHandleTransferIdentity> receive_and_register(
+        const NativeHandle& transport,
+        std::string_view process_instance_id,
         NativeHandleRegistryError& error);
 
     [[nodiscard]] std::optional<NativeHandleBorrow> acquire(
