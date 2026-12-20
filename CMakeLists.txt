@@ -119,7 +119,12 @@ target_include_directories(
 target_link_libraries(bakuon_ipc PUBLIC bakuon::protocol bakuon::platform Boost::headers)
 target_link_libraries(bakuon_ipc PRIVATE bakuon::warnings)
 
-add_library(bakuon_supervisor src/process/supervisor.cpp src/process/restart_policy.cpp)
+add_library(
+    bakuon_supervisor
+    src/process/supervisor.cpp
+    src/process/restart_policy.cpp
+    src/process/native_handle_transfer_registry.cpp
+)
 add_library(bakuon::supervisor ALIAS bakuon_supervisor)
 target_include_directories(
     bakuon_supervisor
@@ -148,6 +153,15 @@ if(BAKUON_BUILD_TESTS)
     add_executable(bakuon-restart-policy-tests tests/unit/test_restart_policy.cpp)
     target_link_libraries(bakuon-restart-policy-tests PRIVATE bakuon::supervisor bakuon::warnings)
     add_test(NAME bakuon.restart_policy COMMAND bakuon-restart-policy-tests)
+
+    add_executable(bakuon-native-handle-transfer-registry-tests
+                   tests/unit/test_native_handle_transfer_registry.cpp)
+    target_link_libraries(bakuon-native-handle-transfer-registry-tests
+                          PRIVATE bakuon::supervisor bakuon::warnings)
+    add_test(NAME bakuon.supervisor.native_handle_transfer_registry
+             COMMAND bakuon-native-handle-transfer-registry-tests)
+    set_tests_properties(bakuon.supervisor.native_handle_transfer_registry
+                         PROPERTIES TIMEOUT 15)
 
     add_executable(bakuon-tests tests/unit/test_main.cpp)
     target_link_libraries(
