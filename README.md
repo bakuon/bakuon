@@ -6,7 +6,7 @@ C++20 cross-platform multi-process desktop runtime. The repository is bootstrapp
 
 - P0 Async IPC and P0.1–P0.5 are accepted, including Supervisor/Worker lifecycle, heartbeat, identity fencing, reconnect/restart policy, dynamic Worker membership and cross-platform lifecycle validation.
 - P0.6a–P0.6d are implemented and merged into `editor`: versioned shared-memory segments, fixed Buffer Pool/SPSC/MPSC primitives, Resource Registry/Lease, Native Handle RAII and Handle Broker.
-- P0.6e is in progress. ResourceRegistry process-death recovery, Buffer Pool slot-owner recovery, Supervisor-owned Buffer Pool sessions, and fail-closed MPSC Queue Session quarantine after confirmed Worker reap are implemented in this P0.6e work branch. Native Handle remote revocation/cleanup and final multiprocess fault/stress acceptance remain outstanding.
+- P0.6e is in progress. ResourceRegistry process-death recovery, Buffer Pool slot-owner recovery, Supervisor-owned Buffer Pool sessions, and fail-closed MPSC Queue Session quarantine after confirmed Worker reap are implemented in this P0.6e work branch. Native Handle remote revocation/cleanup and final multiprocess fault/stress acceptance remain outstanding; ADR 0021 proposes receiver-cooperative release with Supervisor tracking and confirmed-reap cleanup.
 - P1 graphics/RHI/GPU sharing, P2 Qt frontend and plugin runtime, and P3 native interaction remain unstarted.
 
 ## Requirements
@@ -56,7 +56,7 @@ The supervisor starts a separate worker process, performs a Protobuf handshake, 
 - Supervisor starts worker, negotiates protocol major version, sends ping and shuts it down.
 
 ## Explicit limitations
-P0.6e is not yet accepted. MPSC producer reservations are not individually recoverable; the Supervisor conservatively quarantines an attached queue session after a Worker is confirmed exited and reaped. The old queue must not be reused; create a fresh shared-memory queue session after all participants have stopped using the old mapping. Duplicated Native Handle revocation/remote cleanup is still outstanding. Shared CPU memory does not imply GPU resource sharing or synchronization. Endpoint ACL hardening, registry persistence across Supervisor restart, RHI, Qt frontend and plugin runtime remain follow-up work. Each Worker has a dedicated local listener. The process-launch API currently supports executable/argv and working directory only.
+P0.6e is not yet accepted. MPSC producer reservations are not individually recoverable; the Supervisor conservatively quarantines an attached queue session after a Worker is confirmed exited and reaped. The old queue must not be reused; create a fresh shared-memory queue session after all participants have stopped using the old mapping. Duplicated Native Handle revocation/remote cleanup is still outstanding. ADR 0021 defines the proposed receiver-cooperative revocation and confirmed-reap cleanup contract; implementation and validation are pending. Shared CPU memory does not imply GPU resource sharing or synchronization. Endpoint ACL hardening, registry persistence across Supervisor restart, RHI, Qt frontend and plugin runtime remain follow-up work. Each Worker has a dedicated local listener. The process-launch API currently supports executable/argv and working directory only.
 
 ## Presets
 
