@@ -102,7 +102,7 @@ struct alignas(64) BufferSlotMetadata final
     std::uint64_t state{};
     std::uint64_t generation{};
     std::uint64_t length{};
-    char owner_process_instance_id[64]{};
+    std::uint64_t owner_process_instance_id[8]{};
 };
 
 struct alignas(64) SpscRingHeader final
