@@ -91,10 +91,24 @@ public:
         std::string_view session_id,
         std::string_view process_instance_id);
     [[nodiscard]] core::Status unregister_buffer_pool_session(std::string_view session_id);
+    [[nodiscard]] core::Status register_mpsc_event_queue_session(
+        std::string_view session_id,
+        std::string_view segment_name,
+        std::size_t segment_size,
+        std::uint64_t queue_offset);
+    [[nodiscard]] core::Status attach_mpsc_event_queue_session(
+        std::string_view session_id,
+        std::string_view process_instance_id);
+    [[nodiscard]] core::Status detach_mpsc_event_queue_session(
+        std::string_view session_id,
+        std::string_view process_instance_id);
+    [[nodiscard]] core::Status unregister_mpsc_event_queue_session(
+        std::string_view session_id);
 
 private:
     struct WorkerSession;
     struct BufferPoolSession;
+    struct MpscEventQueueSession;
     struct SharedState;
     static void recover_process_resources(
         const std::shared_ptr<SharedState>& state,
