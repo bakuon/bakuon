@@ -36,7 +36,7 @@ struct WireHeader final {
 };
 
 constexpr std::uint32_t kHandleTransferWireVersion = 2U;
-static_assert(sizeof(WireHeader) == 40U);
+static_assert(sizeof(WireHeader) == 48U);
 
 [[nodiscard]] bool valid_metadata(const HandleTransferMetadata& metadata) noexcept
 {
