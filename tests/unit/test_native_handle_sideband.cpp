@@ -1,13 +1,13 @@
 #include <bakuon/platform/native_handle_sideband.hpp>
 #include <bakuon/platform/handle_broker.hpp>
+#include <bakuon/platform/endpoint.hpp>
+#include <bakuon/platform/platform.hpp>
 
 #include <cstdlib>
 #include <iostream>
 #include <optional>
 #include <string>
 #include <thread>
-
-#include <bakuon/platform/platform.hpp>
 
 #if defined(_WIN32)
 #    define NOMINMAX
@@ -16,7 +16,7 @@
 #    include <unistd.h>
 #endif
 
-#define CHECK(condition) do { if (!(condition)) { std::cerr << "FAIL: " #condition " at " << __LINE__ << '\n'; return EXIT_FAILURE; } } while (false)
+#define CHECK(condition) do { if (!(condition)) { std::cerr << "FAIL: " #condition " at " << __LINE__ << '\\n'; return EXIT_FAILURE; } } while (false)
 
 int main()
 {
@@ -73,6 +73,6 @@ int main()
     CHECK(received->metadata.resource_id == metadata.resource_id);
     CHECK(received->metadata.generation == metadata.generation);
     CHECK(received->metadata.transfer_id == metadata.transfer_id);
-    std::cout << "Native handle sideband endpoint checks passed\n";
+    std::cout << "Native handle sideband endpoint checks passed\\n";
     return EXIT_SUCCESS;
 }
