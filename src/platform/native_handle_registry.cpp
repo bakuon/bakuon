@@ -43,7 +43,7 @@ struct TransferKey final {
 {
     return identity.resource_id != 0U && identity.generation != 0U
         && !identity.process_instance_id.empty()
-        && identity.process_instance_id.find('\\0') == std::string::npos
+        && identity.process_instance_id.find('\0') == std::string::npos
         && identity.transfer_id != 0U;
 }
 
