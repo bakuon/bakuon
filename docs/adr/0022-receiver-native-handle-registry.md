@@ -28,29 +28,30 @@ ADR 0021 defines a stable transfer key and receiver-cooperative release. The bro
 
 ### 3. Release behavior
 
-- Release with active borrows returns InUse and leaves the handle registered and valid. The caller may retry after all borrows end.
+- The first release request closes admission to new borrows. If active borrows remain, release returns InUse while existing scoped borrows remain valid; the caller may retry after they end.
 - Release with no active borrows closes the owned NativeHandle exactly once and marks the entry Released.
 - Repeated release of a Released entry succeeds idempotently.
-- Acquire of a Released entry fails. Duplicate registration of any existing key fails, including a Released tombstone.
+- Acquire of a release-requested entry fails with InUse; Acquire of a Released entry fails with Released.
+- Duplicate registration of any existing key fails, including a Released tombstone.
 - A wrong Process Instance ID, Resource ID, Generation, or Transfer ID cannot resolve another entry.
 
 ### 4. Concurrency
 
 - Registry map access is serialized by the registry mutex.
-- A release-requested entry rejects new Acquire calls with InUse; existing borrow guards remain valid until they are destroyed.
 - Per-entry borrow accounting and release are serialized by the entry mutex.
 - Operations that need both locks always acquire registry mutex before entry mutex.
 - Borrow destruction only takes the entry mutex, avoiding lock-order inversion.
 
 ## Failure and safety boundary
 
-- This slice does not yet connect the registry to Worker startup/receive flow or authenticated Protobuf control messages.
-- It does not implement remote revoke/release request/acknowledgement, Supervisor Pending/Active tracking, or confirmed-reap cleanup.
+- The registry is integrated with the Worker revoke-message dispatch, but it is not yet populated from the platform HandleBroker receive path.
+- It does not implement Supervisor Pending/Active tracking, a public Supervisor revoke API, or confirmed-reap cleanup.
 - A NativeHandleBorrow is a scoped lifetime guard, not an OS-level access-rights restriction. The OS handle was duplicated with the rights selected by the sender.
 - Released tombstones are retained for the registry lifetime to prevent transfer-key reuse; registry memory therefore grows with the number of distinct transfers in one Worker lifetime. A later lifecycle integration may define safe compaction after the control-plane protocol guarantees replay rejection.
 
 ## Validation
 
 - Unit tests cover ownership transfer, duplicate registration rejection, wrong-process and stale-generation rejection, release while borrowed, idempotent release, acquire-after-release rejection, and concurrent borrows.
+- The revoke dispatch tests cover authenticated Worker identity, active-borrow rejection, blocking new borrows after revocation starts, stale-generation rejection and idempotent release.
 - Linux GCC, Linux Clang, Windows MSVC, and macOS Apple Clang CI remain required.
-- This ADR remains Proposed until the registry is integrated with the receiver protocol and the complete P0.6e lifecycle is validated.
+- This ADR remains Proposed until the complete P0.6e lifecycle is validated.
