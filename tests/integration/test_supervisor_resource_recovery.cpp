@@ -134,6 +134,46 @@ int main(int argc, char** argv)
         return fail("Buffer Pool owner claims or attached-session guard failed");
     }
 
+    const std::string queue_session_id{"worker-shared-events"};
+    const auto queue_segment_name = std::string{"supervisor-events-"}
+        + bakuon::platform::make_process_instance_id();
+    constexpr std::uint64_t queue_offset =
+        static_cast<std::uint64_t>(sizeof(bakuon::memory::SegmentHeader));
+    const auto queue_region_size = bakuon::memory::MpscEventQueue::required_size(4U);
+    if (!queue_region_size
+        || *queue_region_size > static_cast<std::uint64_t>(
+            std::numeric_limits<std::size_t>::max()) - queue_offset) {
+        (void)supervisor.stop();
+        return fail("Could not calculate shared MPSC Event Queue size");
+    }
+    const auto queue_segment_size = static_cast<std::size_t>(queue_offset + *queue_region_size);
+    bakuon::memory::SegmentError queue_segment_error{};
+    auto queue_segment = bakuon::memory::SharedMemorySegment::create(
+        queue_segment_name, queue_segment_size, 7001U, 0U, queue_segment_error);
+    if (!queue_segment) {
+        (void)supervisor.stop();
+        return fail("Could not create shared MPSC Event Queue segment");
+    }
+    bakuon::memory::MemoryError queue_error{};
+    auto event_queue = bakuon::memory::MpscEventQueue::create(
+        queue_segment, queue_offset, 4U, queue_error);
+    if (!event_queue
+        || !supervisor.register_mpsc_event_queue_session(
+            queue_session_id, queue_segment_name, queue_segment_size, queue_offset)
+        || !supervisor.attach_mpsc_event_queue_session(
+            queue_session_id, first_worker->process_instance_id)
+        || !supervisor.attach_mpsc_event_queue_session(
+            queue_session_id, second_worker->process_instance_id)) {
+        (void)supervisor.stop();
+        return fail("Could not register and attach the Supervisor MPSC Event Queue session");
+    }
+    if (event_queue.try_push(bakuon::memory::MemoryEvent{1U, 7U, 1U, 42U, 0U})
+        != bakuon::memory::QueueStatus::Success
+        || supervisor.unregister_mpsc_event_queue_session(queue_session_id)) {
+        (void)supervisor.stop();
+        return fail("MPSC Event Queue enqueue or attached-session guard failed");
+    }
+
     auto& registry = supervisor.resource_registry();
     bakuon::resource::ResourceError error{};
 
@@ -190,6 +230,19 @@ int main(int argc, char** argv)
     }
 
     const auto published_snapshot = registry.inspect(*consumer_resource);
+    bakuon::memory::MemoryEvent quarantined_event{};
+    const auto replacement_after_crash = supervisor.worker("worker-0");
+    if (!event_queue.is_quarantined()
+        || event_queue.try_pop(quarantined_event) != bakuon::memory::QueueStatus::Quarantined
+        || event_queue.try_push(bakuon::memory::MemoryEvent{})
+            != bakuon::memory::QueueStatus::Quarantined
+        || !replacement_after_crash
+        || supervisor.attach_mpsc_event_queue_session(
+            queue_session_id, replacement_after_crash->process_instance_id)
+        || supervisor.unregister_mpsc_event_queue_session(queue_session_id)) {
+        (void)supervisor.stop();
+        return fail("Dead Worker did not quarantine its attached MPSC Event Queue session");
+    }
     if (!retiring_snapshot
         || retiring_snapshot->state != bakuon::resource::ResourceState::Retiring
         || retiring_snapshot->active_leases != 1U
@@ -242,8 +295,10 @@ int main(int argc, char** argv)
 
     if (static_cast<bool>(*surviving_slot_lease)
         || pool.slot_state(1U) != bakuon::memory::BufferSlotState::Free
-        || !supervisor.unregister_buffer_pool_session(pool_session_id)) {
-        return fail("Supervisor shutdown did not recover and release its Buffer Pool mapping");
+        || !supervisor.unregister_buffer_pool_session(pool_session_id)
+        || !event_queue.is_quarantined()
+        || !supervisor.unregister_mpsc_event_queue_session(queue_session_id)) {
+        return fail("Supervisor shutdown did not recover and release its shared data-plane sessions");
     }
 
     const auto stopped_resource = registry.inspect(*stop_resource);
