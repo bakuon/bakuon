@@ -87,16 +87,16 @@ int main(int argc, char** argv)
     }
 
     auto& transfers = supervisor.native_handle_transfers();
-    supervisor::NativeHandleTransferError transfer_error{};
-    const platform::NativeHandleTransferIdentity pending_transfer{
+    bakuon::supervisor::NativeHandleTransferError transfer_error{};
+    const bakuon::platform::NativeHandleTransferIdentity pending_transfer{
         9001U, 1U, first_worker->process_instance_id, 101U};
-    const platform::HandleTransferMetadata pending_metadata{9001U, 1U, 1U, 1U, 101U};
-    const platform::NativeHandleTransferIdentity active_transfer{
+    const bakuon::platform::HandleTransferMetadata pending_metadata{9001U, 1U, 1U, 1U, 101U};
+    const bakuon::platform::NativeHandleTransferIdentity active_transfer{
         9002U, 2U, first_worker->process_instance_id, 102U};
-    const platform::HandleTransferMetadata active_metadata{9002U, 2U, 1U, 1U, 102U};
-    const platform::NativeHandleTransferIdentity survivor_transfer{
+    const bakuon::platform::HandleTransferMetadata active_metadata{9002U, 2U, 1U, 1U, 102U};
+    const bakuon::platform::NativeHandleTransferIdentity survivor_transfer{
         9003U, 1U, second_worker->process_instance_id, 103U};
-    const platform::HandleTransferMetadata survivor_metadata{9003U, 1U, 1U, 1U, 103U};
+    const bakuon::platform::HandleTransferMetadata survivor_metadata{9003U, 1U, 1U, 1U, 103U};
     if (!transfers.begin(pending_transfer, pending_metadata, first_worker->id,
                          first_worker->generation, transfer_error)
         || !transfers.begin(active_transfer, active_metadata, first_worker->id,
@@ -264,11 +264,11 @@ int main(int argc, char** argv)
     const auto active_after_reap = transfers.inspect(active_transfer);
     const auto surviving_transfer = transfers.inspect(survivor_transfer);
     if (!pending_after_reap
-        || pending_after_reap->state != supervisor::NativeHandleTransferState::ProcessExited
+        || pending_after_reap->state != bakuon::supervisor::NativeHandleTransferState::ProcessExited
         || !active_after_reap
-        || active_after_reap->state != supervisor::NativeHandleTransferState::ProcessExited
+        || active_after_reap->state != bakuon::supervisor::NativeHandleTransferState::ProcessExited
         || !surviving_transfer
-        || surviving_transfer->state != supervisor::NativeHandleTransferState::Pending) {
+        || surviving_transfer->state != bakuon::supervisor::NativeHandleTransferState::Pending) {
         (void)supervisor.stop();
         return fail("Confirmed Worker reap did not isolate its native handle transfer records");
     }
