@@ -156,6 +156,9 @@ static_assert(sizeof(BufferSlotMetadata) == 128U);
 static_assert(sizeof(SpscRingHeader) == 192U);
 static_assert(sizeof(SpscRingSlot) == 64U);
 static_assert(sizeof(MpscEventQueueHeader) == 192U);
+static_assert(offsetof(MpscEventQueueHeader, state) == 48U);
+static_assert(offsetof(MpscEventQueueHeader, enqueue_position) == 64U);
+static_assert(offsetof(MpscEventQueueHeader, dequeue_position) == 128U);
 static_assert(sizeof(MpscEventCell) == 64U);
 static_assert(std::is_standard_layout_v<BufferPoolHeader>);
 static_assert(std::is_trivially_copyable_v<BufferPoolHeader>);
@@ -336,6 +339,7 @@ public:
     [[nodiscard]] std::uint64_t capacity() const noexcept;
     [[nodiscard]] QueueStatus try_push(const MemoryEvent& event) noexcept;
     [[nodiscard]] QueueStatus try_pop(MemoryEvent& event) noexcept;
+    // Terminal operation: ambiguous producer reservations are never repaired in place.
     [[nodiscard]] bool quarantine() noexcept;
     [[nodiscard]] bool is_quarantined() const noexcept;
 
