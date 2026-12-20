@@ -16,8 +16,6 @@
 #include <thread>
 #include <vector>
 
-namespace bakuon::memory { class SharedMemorySegment; }
-
 namespace bakuon::supervisor {
 
 struct WorkerSpec final
