@@ -1149,7 +1149,7 @@ bool MpscEventQueue::is_quarantined() const noexcept
 {
     return header_ != nullptr
         && std::atomic_ref<std::uint64_t>{header_->state}.load(std::memory_order_acquire)
-            == static_cast<std::uint64_t>(MpscQueueState::Quarantined);
+            != static_cast<std::uint64_t>(MpscQueueState::Active);
 }
 
 QueueStatus MpscEventQueue::try_push(const MemoryEvent& event) noexcept
