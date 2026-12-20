@@ -23,6 +23,7 @@ struct NativeHandleSidebandListener::Impl final {
 #else
     std::string endpoint;
     int listener{-1};
+    bool endpoint_bound{};
 #endif
 
     ~Impl()
@@ -33,7 +34,7 @@ struct NativeHandleSidebandListener::Impl final {
 #else
         if (listener >= 0)
             static_cast<void>(::close(listener));
-        if (!endpoint.empty())
+        if (endpoint_bound)
             static_cast<void>(::unlink(endpoint.c_str()));
 #endif
     }
@@ -82,8 +83,12 @@ std::optional<NativeHandleSidebandListener> NativeHandleSidebandListener::listen
     std::memcpy(address.sun_path, impl->endpoint.c_str(), impl->endpoint.size() + 1U);
     static_cast<void>(::unlink(impl->endpoint.c_str()));
     if (::bind(impl->listener, reinterpret_cast<const sockaddr*>(&address),
-               sizeof(address)) != 0
-        || ::chmod(impl->endpoint.c_str(), S_IRUSR | S_IWUSR) != 0
+               sizeof(address)) != 0) {
+        error = NativeHandleSidebandError::CreateFailed;
+        return std::nullopt;
+    }
+    impl->endpoint_bound = true;
+    if (::chmod(impl->endpoint.c_str(), S_IRUSR | S_IWUSR) != 0
         || ::listen(impl->listener, 1) != 0) {
         error = NativeHandleSidebandError::CreateFailed;
         return std::nullopt;
