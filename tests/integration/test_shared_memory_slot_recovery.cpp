@@ -2,6 +2,7 @@
 #include <bakuon/platform/platform.hpp>
 #include <bakuon/platform/process.hpp>
 
+#include <charconv>
 #include <chrono>
 #include <cstddef>
 #include <cstdint>
@@ -9,6 +10,7 @@
 #include <iostream>
 #include <string>
 #include <string_view>
+#include <system_error>
 #include <thread>
 
 namespace {
@@ -151,11 +153,13 @@ int run_parent(std::string_view executable)
 
 int main(int argc, char** argv)
 {
-    if (argc == 4 && std::string_view{argv[1]} == "--hold") {
+    if (argc == 5 && std::string_view{argv[1]} == "--hold") {
         std::uint64_t pool_offset{};
-        try {
-            pool_offset = static_cast<std::uint64_t>(std::stoull(argv[3]));
-        } catch (...) {
+        const std::string_view offset_text{argv[3]};
+        const auto* const begin = offset_text.data();
+        const auto* const end = begin + offset_text.size();
+        const auto parsed = std::from_chars(begin, end, pool_offset);
+        if (parsed.ec != std::errc{} || parsed.ptr != end) {
             return EXIT_FAILURE;
         }
         return hold_slot(argv[2], pool_offset, argv[4]);
