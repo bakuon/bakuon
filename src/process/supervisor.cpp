@@ -1602,7 +1602,7 @@ core::Status Supervisor::attach_buffer_pool_session(
         state_->sessions.begin(), state_->sessions.end(),
         [process_instance_id](const auto& item) {
             return item->info.process_instance_id == process_instance_id
-                && item->process.valid();
+                && item->process.valid() && item->process.running();
         });
     if (process_session == state_->sessions.end())
         return core::Status::error(core::ErrorCode::Protocol,
