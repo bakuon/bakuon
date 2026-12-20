@@ -1592,7 +1592,7 @@ core::Status Supervisor::attach_buffer_pool_session(
                 && item.state == WorkerState::Ready;
         });
     if (worker == state_->workers.end())
-        return core::Status::error(core::ErrorCode::PermissionDenied,
+        return core::Status::error(core::ErrorCode::Protocol,
                                    "Process identity is not an active authenticated Worker");
 
     const auto session = state_->buffer_pool_sessions.find(std::string{session_id});
