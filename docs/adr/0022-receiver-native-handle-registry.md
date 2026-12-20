@@ -52,14 +52,14 @@ ADR 0021 defines a stable transfer key and receiver-cooperative release. The bro
 
 ## Failure and safety boundary
 
-- The registry is integrated with the Worker revoke-message dispatch, but it is not yet populated from the platform HandleBroker receive path.
+- The synchronous receive-to-registry primitive is implemented and tested. The Worker application does not yet provision or service a sideband endpoint, so its long-running registry is not yet populated by production transfers.
 - It does not implement Supervisor Pending/Active tracking, a public Supervisor revoke API, or confirmed-reap cleanup.
 - A NativeHandleBorrow is a scoped lifetime guard, not an OS-level access-rights restriction. The OS handle was duplicated with the rights selected by the sender.
 - Released tombstones are retained for the registry lifetime to prevent transfer-key reuse; registry memory therefore grows with the number of distinct transfers in one Worker lifetime. A later lifecycle integration may define safe compaction after the control-plane protocol guarantees replay rejection.
 
 ## Validation
 
-- Unit tests cover ownership transfer, duplicate registration rejection, wrong-process and stale-generation rejection, release while borrowed, idempotent release, acquire-after-release rejection, and concurrent borrows.
+- Unit tests cover ownership transfer, duplicate registration rejection, wrong-process and stale-generation rejection, release while borrowed, idempotent release, acquire-after-release rejection, concurrent borrows, sideband receive-to-registry import, and duplicate imported-transfer tombstone rejection.
 - The revoke dispatch tests cover authenticated Worker identity, active-borrow rejection, blocking new borrows after revocation starts, stale-generation rejection and idempotent release.
 - Linux GCC, Linux Clang, Windows MSVC, and macOS Apple Clang CI remain required.
 - This ADR remains Proposed until the complete P0.6e lifecycle is validated.
