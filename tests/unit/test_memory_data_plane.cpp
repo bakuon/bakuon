@@ -76,7 +76,10 @@ int main()
     auto events = MpscEventQueue::create(segment, event_offset, queue_capacity, memory_error);
     CHECK(events);
     CHECK(events.capacity() == queue_capacity);
-    auto opened_events = MpscEventQueue::open(segment, event_offset, memory_error);
+    auto second_segment = SharedMemorySegment::open(
+        segment_name, static_cast<std::size_t>(segment_size), segment_error);
+    CHECK(second_segment);
+    auto opened_events = MpscEventQueue::open(second_segment, event_offset, memory_error);
     CHECK(opened_events);
 
     {
@@ -190,7 +193,7 @@ int main()
     CHECK(opened_events.is_quarantined());
     CHECK(events.try_push(MemoryEvent{}) == QueueStatus::Quarantined);
     CHECK(opened_events.try_pop(empty_event) == QueueStatus::Quarantined);
-    auto quarantined_events = MpscEventQueue::open(segment, event_offset, memory_error);
+    auto quarantined_events = MpscEventQueue::open(second_segment, event_offset, memory_error);
     CHECK(quarantined_events);
     CHECK(quarantined_events.is_quarantined());
     CHECK(quarantined_events.try_push(MemoryEvent{}) == QueueStatus::Quarantined);
