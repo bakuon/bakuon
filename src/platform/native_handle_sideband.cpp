@@ -8,6 +8,7 @@
 #else
 #    include <cerrno>
 #    include <cstring>
+#    include <fcntl.h>
 #    include <sys/socket.h>
 #    include <sys/stat.h>
 #    include <sys/un.h>
@@ -15,6 +16,15 @@
 #endif
 
 namespace bakuon::platform {
+#if !defined(_WIN32)
+namespace {
+[[nodiscard]] bool set_close_on_exec(int descriptor) noexcept
+{
+    const int flags = ::fcntl(descriptor, F_GETFD);
+    return flags >= 0 && ::fcntl(descriptor, F_SETFD, flags | FD_CLOEXEC) == 0;
+}
+} // namespace
+#endif
 
 struct NativeHandleSidebandListener::Impl final {
 #if defined(_WIN32)
@@ -75,7 +85,10 @@ std::optional<NativeHandleSidebandListener> NativeHandleSidebandListener::listen
         return std::nullopt;
     }
     impl->listener = ::socket(AF_UNIX, SOCK_STREAM, 0);
-    if (impl->listener < 0) {
+    if (impl->listener < 0 || !set_close_on_exec(impl->listener)) {
+        if (impl->listener >= 0)
+            static_cast<void>(::close(impl->listener));
+        impl->listener = -1;
         error = NativeHandleSidebandError::CreateFailed;
         return std::nullopt;
     }
@@ -118,7 +131,9 @@ std::optional<NativeHandle> NativeHandleSidebandListener::accept(
     do {
         accepted = ::accept(impl_->listener, nullptr, nullptr);
     } while (accepted < 0 && errno == EINTR);
-    if (accepted < 0) {
+    if (accepted < 0 || !set_close_on_exec(accepted)) {
+        if (accepted >= 0)
+            static_cast<void>(::close(accepted));
         error = NativeHandleSidebandError::AcceptFailed;
         return std::nullopt;
     }
@@ -127,7 +142,7 @@ std::optional<NativeHandle> NativeHandleSidebandListener::accept(
 }
 
 std::optional<NativeHandle> connect_native_handle_sideband(
-    std::string_view endpoint, NativeHandleSidebandError& error) noexcept
+    std::string_view endpoint, NativeHandleSidebandError& error)
 {
     error = NativeHandleSidebandError::None;
     if (endpoint.empty()) {
@@ -153,7 +168,9 @@ std::optional<NativeHandle> connect_native_handle_sideband(
         return std::nullopt;
     }
     const int descriptor = ::socket(AF_UNIX, SOCK_STREAM, 0);
-    if (descriptor < 0) {
+    if (descriptor < 0 || !set_close_on_exec(descriptor)) {
+        if (descriptor >= 0)
+            static_cast<void>(::close(descriptor));
         error = NativeHandleSidebandError::ConnectFailed;
         return std::nullopt;
     }
