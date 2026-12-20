@@ -1,5 +1,6 @@
 #include <bakuon/platform/native_handle_sideband.hpp>
 
+#include <string>
 #include <utility>
 
 #if defined(_WIN32)
@@ -64,7 +65,7 @@ std::optional<NativeHandleSidebandListener> NativeHandleSidebandListener::listen
     std::string_view endpoint, NativeHandleSidebandError& error)
 {
     error = NativeHandleSidebandError::None;
-    if (endpoint.empty()) {
+    if (endpoint.empty() || endpoint.find('\0') != std::string_view::npos) {
         error = NativeHandleSidebandError::InvalidEndpoint;
         return std::nullopt;
     }
@@ -72,6 +73,10 @@ std::optional<NativeHandleSidebandListener> NativeHandleSidebandListener::listen
     auto impl = std::make_unique<Impl>();
     impl->endpoint = std::string{endpoint};
 #if defined(_WIN32)
+    if (!endpoint.starts_with(R"(\\.\pipe\)")) {
+        error = NativeHandleSidebandError::InvalidEndpoint;
+        return std::nullopt;
+    }
     impl->pending = CreateNamedPipeA(
         impl->endpoint.c_str(), PIPE_ACCESS_DUPLEX,
         PIPE_TYPE_BYTE | PIPE_READMODE_BYTE | PIPE_WAIT | PIPE_REJECT_REMOTE_CLIENTS,
@@ -81,7 +86,8 @@ std::optional<NativeHandleSidebandListener> NativeHandleSidebandListener::listen
         return std::nullopt;
     }
 #else
-    if (impl->endpoint.size() >= sizeof(sockaddr_un{}.sun_path)) {
+    if (!endpoint.starts_with('/')
+        || impl->endpoint.size() >= sizeof(sockaddr_un{}.sun_path)) {
         error = NativeHandleSidebandError::InvalidEndpoint;
         return std::nullopt;
     }
@@ -153,6 +159,10 @@ std::optional<NativeHandle> connect_native_handle_sideband(
         return std::nullopt;
     }
 #if defined(_WIN32)
+    if (!endpoint.starts_with(R"(\\.\pipe\)")) {
+        error = NativeHandleSidebandError::InvalidEndpoint;
+        return std::nullopt;
+    }
     const std::string path{endpoint};
     if (!WaitNamedPipeA(path.c_str(), 5000)) {
         error = NativeHandleSidebandError::ConnectFailed;
@@ -166,7 +176,8 @@ std::optional<NativeHandle> connect_native_handle_sideband(
     }
     return NativeHandle{reinterpret_cast<std::intptr_t>(handle)};
 #else
-    if (endpoint.size() >= sizeof(sockaddr_un{}.sun_path)) {
+    if (!endpoint.starts_with('/')
+        || endpoint.size() >= sizeof(sockaddr_un{}.sun_path)) {
         error = NativeHandleSidebandError::InvalidEndpoint;
         return std::nullopt;
     }
