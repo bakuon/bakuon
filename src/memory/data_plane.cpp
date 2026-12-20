@@ -539,7 +539,8 @@ FixedBufferPool FixedBufferPool::open(
     pool.offset_ = offset;
     auto* const first_slot = pool.slot(0U);
     if (!first_slot || !atomic_is_lock_free(first_slot->state)
-        || !atomic_is_lock_free(first_slot->generation)) {
+        || !atomic_is_lock_free(first_slot->generation)
+        || !atomic_is_lock_free(first_slot->owner_process_instance_id[0])) {
         error = MemoryError::UnsupportedAtomic;
         return FixedBufferPool{};
     }
