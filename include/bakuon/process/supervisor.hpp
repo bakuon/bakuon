@@ -3,6 +3,7 @@
 #include <bakuon/core/result.hpp>
 #include <bakuon/ipc/local_channel.hpp>
 #include <bakuon/process/restart_policy.hpp>
+#include <bakuon/resource/resource_registry.hpp>
 
 #include <chrono>
 #include <cstddef>
@@ -76,6 +77,7 @@ public:
     [[nodiscard]] core::Status ping(std::size_t index);
     [[nodiscard]] core::Status ping(std::string_view worker_id);
     [[nodiscard]] core::Status recover_worker(std::string_view worker_id);
+    [[nodiscard]] resource::ResourceRegistry& resource_registry() noexcept;
 
 private:
     struct WorkerSession;
