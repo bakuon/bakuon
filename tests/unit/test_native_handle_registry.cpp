@@ -139,6 +139,10 @@ int main()
         send_transport, write_handle, target_process, imported_metadata, broker_error);
     CHECK(sent.has_value());
     CHECK(broker_error == HandleBrokerError::None);
+    auto invalid_identity_import = registry.receive_and_register(
+        receive_transport, "", error);
+    CHECK(!invalid_identity_import.has_value());
+    CHECK(error == NativeHandleRegistryError::InvalidIdentity);
     auto imported_identity = registry.receive_and_register(
         receive_transport, "worker-instance-b", error);
     CHECK(imported_identity.has_value());
