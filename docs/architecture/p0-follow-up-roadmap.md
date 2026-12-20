@@ -218,7 +218,7 @@ P0.6a 的设计边界记录于 [ADR 0012](../adr/0012-shared-memory-segment-abi.
 
 ### P0.6e — Owner Crash Recovery and Resource Reclamation（实施中）
 
-设计边界记录于 [ADR 0017](../adr/0017-process-death-resource-recovery.md)。
+设计边界记录于 [ADR 0017](../adr/0017-process-death-resource-recovery.md)；共享 Slot Owner 与恢复记录于 [ADR 0018](../adr/0018-shared-buffer-slot-owner-recovery.md)。
 
 - 新增 `ResourceRegistry::recover_process(ProcessInstanceId)` 回收原语；Supervisor 持有权威 Registry，并在确认进程退出并 reap 后自动调用。
 - 进程监控替换路径与正常 `Supervisor::stop()` 路径均在成功 wait/reap 后触发恢复；以 Process Instance ID 为身份，不以 PID 作为资源归属键。
@@ -228,7 +228,13 @@ P0.6a 的设计边界记录于 [ADR 0012](../adr/0012-shared-memory-segment-abi.
 - 恢复操作幂等；已被回收的 ResourceLease 后续析构不会重复减少计数。
 - 增加真实子进程终止/回收的集成测试，验证一个 Worker 崩溃不会回收另一个存活 Worker 的 Lease。
 
-**当前限制：** P0.6e 当前已交付 ResourceRegistry 进程身份/Lease 回收原语及 Supervisor 自动触发闭环；共享 Buffer Pool Slot 的 Owner 标记与回收、MPSC producer reservation crash recovery、Native Handle 的远端撤销仍未实现。MPSC 队列发生无法判定的生产者崩溃时必须隔离并重建整个数据面 Session，不得尝试复用可能不一致的队列。
+- 新增共享 Buffer Pool Slot 的 Process Instance ID Owner 元数据与 Claiming / Recovering 中间态；写入、发布、读取和释放均维护明确的 Slot Owner。
+- FixedBufferPool::recover_process() 仅回收匹配死亡 Process Instance ID 的 Writing/Ready/Reading Slot；复用时 generation 递增，旧 Descriptor 失效。
+- Claiming/Recovering 中断、Owner 元数据缺失或损坏时隔离 Slot，不尝试猜测并复用。
+- BufferWriteLease / BufferReadLease 在强制回收后校验 state + generation，陈旧 wrapper 不再暴露 payload span。
+- 新增真实子进程持有 Writing Slot 后被终止、wait/reap 后由另一进程恢复的集成测试；原有跨进程数据面测试改用 Owner-aware acquire API。
+
+**当前限制：** Slot Owner 跟踪和 FixedBufferPool::recover_process() 原语已在本分支实现，但尚未接入 Supervisor 的全局 Pool/Session 管理（调用方必须持有映射，并且只在 Supervisor 确认进程死亡并 reap 后调用）。MPSC producer reservation crash recovery、Native Handle 的远端撤销仍未实现。MPSC 队列发生无法判定的生产者崩溃时必须隔离并重建整个数据面 Session，不得尝试复用可能不一致的队列。
 
 验收标准：
 - Owner/Consumer death recovery、幂等性、存活 Lease 保留和 Generation 隔离有测试。
