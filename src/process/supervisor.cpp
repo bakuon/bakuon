@@ -168,6 +168,7 @@ struct Supervisor::WorkerSession final {
     bool reconnect_requested{};
     bool restart_scheduled{};
     bool process_failure_handled{};
+    bool process_reaped{};
     bool termination_requested{};
     bool restart_backoff_reset{};
     bool registration_in_progress{};
@@ -730,6 +731,7 @@ void Supervisor::reconnect_monitor(
                     {
                         std::lock_guard lock(state->mutex);
                         channel = session->channel;
+                        session->process_reaped = true;
                     }
                     if (channel)
                         channel->close();
@@ -840,6 +842,7 @@ void Supervisor::reconnect_monitor(
                         if (worker_it == state->workers.end())
                             return core::Status::error(core::ErrorCode::NotFound,
                                                        "Worker registration disappeared");
+                        session->process_reaped = false;
                         session->info.generation = next_generation;
                         session->previous_process_instance_id =
                             session->info.process_instance_id;
@@ -1602,7 +1605,7 @@ core::Status Supervisor::attach_buffer_pool_session(
         state_->sessions.begin(), state_->sessions.end(),
         [process_instance_id](const auto& item) {
             return item->info.process_instance_id == process_instance_id
-                && item->process.valid() && item->process.running();
+                && !item->process_reaped;
         });
     if (process_session == state_->sessions.end())
         return core::Status::error(core::ErrorCode::Protocol,
@@ -1632,7 +1635,7 @@ core::Status Supervisor::detach_buffer_pool_session(
         state_->sessions.begin(), state_->sessions.end(),
         [process_instance_id](const auto& item) {
             return item->info.process_instance_id == process_instance_id
-                && item->process.valid() && item->process.running();
+                && !item->process_reaped;
         });
     if (process_session == state_->sessions.end())
         return core::Status::error(core::ErrorCode::Cancelled,
