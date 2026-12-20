@@ -185,6 +185,15 @@ int main()
     }
     MemoryEvent empty_event{};
     CHECK(opened_events.try_pop(empty_event) == QueueStatus::Empty);
+    CHECK(events.quarantine());
+    CHECK(events.is_quarantined());
+    CHECK(opened_events.is_quarantined());
+    CHECK(events.try_push(MemoryEvent{}) == QueueStatus::Quarantined);
+    CHECK(opened_events.try_pop(empty_event) == QueueStatus::Quarantined);
+    auto quarantined_events = MpscEventQueue::open(segment, event_offset, memory_error);
+    CHECK(quarantined_events);
+    CHECK(quarantined_events.is_quarantined());
+    CHECK(quarantined_events.try_push(MemoryEvent{}) == QueueStatus::Quarantined);
 
     CHECK(!pool.try_acquire("").has_value());
     CHECK(!pool.try_acquire(std::string(64U, 'x')).has_value());
