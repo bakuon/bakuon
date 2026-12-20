@@ -114,7 +114,7 @@ int main()
     const auto next_descriptor = next_write->publish(0U);
     CHECK(next_descriptor.has_value());
     CHECK(next_descriptor->generation > descriptor->generation);
-    CHECK(!pool.try_acquire_read(*descriptor).has_value());
+    CHECK(!pool.try_acquire_read(*descriptor, "unit-reader").has_value());
     {
         auto next_read = pool.try_acquire_read(*next_descriptor, "unit-reader");
         CHECK(next_read.has_value());
