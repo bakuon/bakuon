@@ -81,7 +81,6 @@ std::optional<NativeHandleSidebandListener> NativeHandleSidebandListener::listen
     sockaddr_un address{};
     address.sun_family = AF_UNIX;
     std::memcpy(address.sun_path, impl->endpoint.c_str(), impl->endpoint.size() + 1U);
-    static_cast<void>(::unlink(impl->endpoint.c_str()));
     if (::bind(impl->listener, reinterpret_cast<const sockaddr*>(&address),
                sizeof(address)) != 0) {
         error = NativeHandleSidebandError::CreateFailed;
@@ -148,7 +147,7 @@ std::optional<NativeHandle> connect_native_handle_sideband(
     }
     return NativeHandle{reinterpret_cast<std::intptr_t>(handle)};
 #else
-    if (endpoint.size() >= sizeof(sockaddr_un::sun_path)) {
+    if (endpoint.size() >= sizeof(sockaddr_un{}.sun_path)) {
         error = NativeHandleSidebandError::InvalidEndpoint;
         return std::nullopt;
     }
