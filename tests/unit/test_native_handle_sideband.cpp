@@ -3,6 +3,7 @@
 #include <bakuon/platform/endpoint.hpp>
 #include <bakuon/platform/platform.hpp>
 
+#include <chrono>
 #include <cstdlib>
 #include <iostream>
 #include <optional>
@@ -24,6 +25,15 @@ int main()
     const auto endpoint = default_endpoint_for_runtime(
         std::string{"sideband-"} + make_process_instance_id());
     NativeHandleSidebandError error{};
+    {
+        const auto timeout_endpoint = default_endpoint_for_runtime(
+            std::string{"sideband-timeout-"} + make_process_instance_id());
+        auto timeout_listener = NativeHandleSidebandListener::listen(timeout_endpoint, error);
+        CHECK(timeout_listener.has_value());
+        const auto timed_out = timeout_listener->accept(error, std::chrono::milliseconds{1});
+        CHECK(!timed_out.has_value());
+        CHECK(error == NativeHandleSidebandError::Timeout);
+    }
     auto listener = NativeHandleSidebandListener::listen(endpoint, error);
     CHECK(listener.has_value());
     CHECK(error == NativeHandleSidebandError::None);
