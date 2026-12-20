@@ -1,8 +1,13 @@
 #include <bakuon/process/supervisor.hpp>
+#include <bakuon/memory/data_plane.hpp>
+#include <bakuon/memory/shared_memory_segment.hpp>
+#include <bakuon/platform/platform.hpp>
 
 #include <chrono>
 #include <cstdlib>
 #include <iostream>
+#include <limits>
+#include <string>
 #include <string_view>
 #include <thread>
 
@@ -81,6 +86,47 @@ int main(int argc, char** argv)
         return fail("Worker process identities were not established");
     }
 
+    const std::string pool_session_id{"worker-shared-pool"};
+    const auto segment_name = std::string{"supervisor-pool-"}
+        + bakuon::platform::make_process_instance_id();
+    constexpr std::uint64_t pool_offset = sizeof(bakuon::memory::SegmentHeader);
+    const auto pool_region_size = bakuon::memory::FixedBufferPool::required_size(
+        2U, 64U, 64U);
+    if (!pool_region_size
+        || *pool_region_size > static_cast<std::uint64_t>(
+            std::numeric_limits<std::size_t>::max()) - pool_offset) {
+        (void)supervisor.stop();
+        return fail("Could not calculate shared Buffer Pool size");
+    }
+    const auto segment_size = static_cast<std::size_t>(pool_offset + *pool_region_size);
+    bakuon::memory::SegmentError segment_error{};
+    auto segment = bakuon::memory::SharedMemorySegment::create(
+        segment_name, segment_size, 7001U, 0U, segment_error);
+    if (!segment) {
+        (void)supervisor.stop();
+        return fail("Could not create shared Buffer Pool segment");
+    }
+    bakuon::memory::MemoryError pool_error{};
+    auto pool = bakuon::memory::FixedBufferPool::create(
+        segment, pool_offset, 2U, 64U, 64U, pool_error);
+    if (!pool
+        || !supervisor.register_buffer_pool_session(
+            pool_session_id, segment_name, segment_size, pool_offset)
+        || !supervisor.attach_buffer_pool_session(
+            pool_session_id, first_worker->process_instance_id)
+        || !supervisor.attach_buffer_pool_session(
+            pool_session_id, second_worker->process_instance_id)) {
+        (void)supervisor.stop();
+        return fail("Could not register and attach the Supervisor Buffer Pool session");
+    }
+    auto dead_slot_lease = pool.try_acquire(first_worker->process_instance_id);
+    auto surviving_slot_lease = pool.try_acquire(second_worker->process_instance_id);
+    if (!dead_slot_lease || !surviving_slot_lease
+        || supervisor.unregister_buffer_pool_session(pool_session_id)) {
+        (void)supervisor.stop();
+        return fail("Buffer Pool owner claims or attached-session guard failed");
+    }
+
     auto& registry = supervisor.resource_registry();
     bakuon::resource::ResourceError error{};
 
@@ -127,6 +173,15 @@ int main(int argc, char** argv)
     }
 
     const auto retiring_snapshot = registry.inspect(*owner_resource);
+    if (static_cast<bool>(*dead_slot_lease)
+        || !dead_slot_lease->bytes().empty()
+        || pool.slot_state(0U) != bakuon::memory::BufferSlotState::Free
+        || !static_cast<bool>(*surviving_slot_lease)
+        || pool.slot_state(1U) != bakuon::memory::BufferSlotState::Writing) {
+        (void)supervisor.stop();
+        return fail("Supervisor did not reclaim only the dead Worker Buffer Pool slot");
+    }
+
     const auto published_snapshot = registry.inspect(*consumer_resource);
     if (!retiring_snapshot
         || retiring_snapshot->state != bakuon::resource::ResourceState::Retiring
@@ -177,6 +232,12 @@ int main(int argc, char** argv)
     status = supervisor.stop();
     if (!status)
         return fail("Supervisor did not stop cleanly");
+
+    if (static_cast<bool>(*surviving_slot_lease)
+        || pool.slot_state(1U) != bakuon::memory::BufferSlotState::Free
+        || !supervisor.unregister_buffer_pool_session(pool_session_id)) {
+        return fail("Supervisor shutdown did not recover and release its Buffer Pool mapping");
+    }
 
     const auto stopped_resource = registry.inspect(*stop_resource);
     if (!stopped_resource
