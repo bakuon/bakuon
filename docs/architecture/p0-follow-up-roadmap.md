@@ -237,7 +237,8 @@ P0.6a 的设计边界记录于 [ADR 0012](../adr/0012-shared-memory-segment-abi.
 - Worker 确认退出并 reap 后，Supervisor 只对其已 attach 的 Buffer Pool Session 调用 `FixedBufferPool::recover_process()`，并解除该进程的 Session attachment；其他存活 Worker 的 Slot 不受影响。
 - Session 仅在无 attached process 时允许 unregister；Supervisor stop 在成功 wait/reap 后完成回收，随后由调用方显式 unregister 释放映射。
 
-- MPSC Event Queue 在共享头部增加 Active / Quarantined 终态；Supervisor 持有独立映射并按 Worker Process Instance ID 管理 queue session attachment。
+- MPSC Event Queue ABI 单独升级至 layout version 3；在原 192-byte Header 的对齐填充区增加 Active / Quarantined 原子状态，Buffer Pool 与 SPSC layout version 保持 2，旧版 MPSC queue 被拒绝打开。
+- Supervisor 持有独立 MPSC Queue 映射并按 Worker Process Instance ID 管理 queue session attachment。
 - Worker 确认退出并 reap 后，Supervisor 将其已 attach 的 MPSC Queue Session 标记为 Quarantined；try_push/try_pop 在观察到隔离状态后返回 QueueStatus::Quarantined。
 - 该策略不尝试恢复单个 reservation；任何已 attach Worker 的死亡都会保守地隔离整个关联 Queue Session。重建必须在所有参与者停止访问后注销旧 Session，并在新共享内存区域注册新队列。
 
