@@ -8,6 +8,7 @@
 #include <limits>
 #include <optional>
 #include <span>
+#include <string_view>
 #include <type_traits>
 
 namespace bakuon::memory {
@@ -15,7 +16,7 @@ namespace bakuon::memory {
 inline constexpr std::uint64_t kBufferPoolMagic = 0x42414B554F4E4250ULL;
 inline constexpr std::uint64_t kSpscRingMagic = 0x42414B5553505343ULL;
 inline constexpr std::uint64_t kMpscEventQueueMagic = 0x42414B554D505343ULL;
-inline constexpr std::uint32_t kDataPlaneLayoutVersion = 1U;
+inline constexpr std::uint32_t kDataPlaneLayoutVersion = 2U;
 
 static_assert(std::atomic_ref<std::uint64_t>::is_always_lock_free,
               "P0.6b requires lock-free 64-bit atomic_ref on supported targets");
@@ -39,6 +40,8 @@ enum class BufferSlotState : std::uint64_t
     Ready = 2U,
     Reading = 3U,
     Retired = 4U,
+    Claiming = 5U,
+    Recovering = 6U,
 };
 
 enum class QueueStatus
@@ -99,7 +102,7 @@ struct alignas(64) BufferSlotMetadata final
     std::uint64_t state{};
     std::uint64_t generation{};
     std::uint64_t length{};
-    std::uint64_t reserved[5]{};
+    char owner_process_instance_id[64]{};
 };
 
 struct alignas(64) SpscRingHeader final
@@ -140,7 +143,7 @@ struct alignas(64) MpscEventCell final
 };
 
 static_assert(sizeof(BufferPoolHeader) == 128U);
-static_assert(sizeof(BufferSlotMetadata) == 64U);
+static_assert(sizeof(BufferSlotMetadata) == 128U);
 static_assert(sizeof(SpscRingHeader) == 192U);
 static_assert(sizeof(SpscRingSlot) == 64U);
 static_assert(sizeof(MpscEventQueueHeader) == 192U);
@@ -159,6 +162,14 @@ static_assert(std::is_standard_layout_v<MpscEventCell>);
 static_assert(std::is_trivially_copyable_v<MpscEventCell>);
 
 } // namespace detail
+
+struct BufferPoolRecoveryReport final
+{
+    std::uint64_t reclaimed_writing_slots{};
+    std::uint64_t reclaimed_ready_slots{};
+    std::uint64_t reclaimed_reading_slots{};
+    std::uint64_t quarantined_slots{};
+};
 
 class BufferWriteLease final
 {
@@ -243,9 +254,13 @@ public:
     [[nodiscard]] explicit operator bool() const noexcept;
     [[nodiscard]] std::uint64_t slot_count() const noexcept;
     [[nodiscard]] std::uint64_t payload_capacity() const noexcept;
-    [[nodiscard]] std::optional<BufferWriteLease> try_acquire() noexcept;
+    [[nodiscard]] std::optional<BufferWriteLease> try_acquire(
+        std::string_view process_instance_id) noexcept;
     [[nodiscard]] std::optional<BufferReadLease> try_acquire_read(
-        const BufferDescriptor& descriptor) noexcept;
+        const BufferDescriptor& descriptor,
+        std::string_view process_instance_id) noexcept;
+    [[nodiscard]] std::optional<BufferPoolRecoveryReport> recover_process(
+        std::string_view dead_process_instance_id) noexcept;
     [[nodiscard]] std::optional<BufferSlotState> slot_state(std::uint64_t index) const noexcept;
     [[nodiscard]] std::uint64_t available_slots() const noexcept;
 
