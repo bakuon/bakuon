@@ -123,7 +123,7 @@ target_include_directories(
     bakuon_supervisor
     PUBLIC $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include> $<INSTALL_INTERFACE:include>
 )
-target_link_libraries(bakuon_supervisor PUBLIC bakuon::ipc bakuon::platform)
+target_link_libraries(bakuon_supervisor PUBLIC bakuon::ipc bakuon::platform bakuon::resource)
 target_link_libraries(bakuon_supervisor PRIVATE bakuon::warnings)
 
 add_executable(bakuon-cli apps/cli/main.cpp)
