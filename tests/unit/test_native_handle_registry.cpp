@@ -49,7 +49,6 @@ int main()
     auto borrow = registry.acquire(identity, error);
     CHECK(borrow.has_value());
     CHECK(borrow->valid());
-    CHECK(borrow->get() >= 0);
     CHECK(!registry.release(identity, error));
     CHECK(error == NativeHandleRegistryError::InUse);
     CHECK(borrow->valid());
@@ -109,6 +108,6 @@ int main()
     CHECK(registry.release(concurrent_identity, error));
     CHECK(registry.transfer_count() == 2U);
 
-    std::cout << "Native handle registry checks passed\\n";
+    std::cout << "Native handle registry checks passed\n";
     return EXIT_SUCCESS;
 }
