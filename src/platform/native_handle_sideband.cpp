@@ -27,6 +27,7 @@ namespace {
 #endif
 
 struct NativeHandleSidebandListener::Impl final {
+    bool accepted{};
 #if defined(_WIN32)
     std::string endpoint;
     HANDLE pending{INVALID_HANDLE_VALUE};
@@ -114,7 +115,7 @@ std::optional<NativeHandle> NativeHandleSidebandListener::accept(
     NativeHandleSidebandError& error)
 {
     error = NativeHandleSidebandError::None;
-    if (!impl_) {
+    if (!impl_ || impl_->accepted) {
         error = NativeHandleSidebandError::AcceptFailed;
         return std::nullopt;
     }
@@ -125,6 +126,7 @@ std::optional<NativeHandle> NativeHandleSidebandListener::accept(
         return std::nullopt;
     }
     const auto accepted = std::exchange(impl_->pending, INVALID_HANDLE_VALUE);
+    impl_->accepted = true;
     return NativeHandle{reinterpret_cast<std::intptr_t>(accepted)};
 #else
     int accepted{};
@@ -137,6 +139,7 @@ std::optional<NativeHandle> NativeHandleSidebandListener::accept(
         error = NativeHandleSidebandError::AcceptFailed;
         return std::nullopt;
     }
+    impl_->accepted = true;
     return NativeHandle{accepted};
 #endif
 }
