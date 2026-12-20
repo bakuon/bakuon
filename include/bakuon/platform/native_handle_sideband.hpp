@@ -15,7 +15,8 @@ enum class NativeHandleSidebandError : unsigned char {
     CreateFailed,
     ConnectFailed,
     AcceptFailed,
-    Unsupported
+    Unsupported,
+    Timeout
 };
 
 class NativeHandleSidebandListener final {
