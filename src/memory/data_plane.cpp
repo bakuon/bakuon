@@ -1090,7 +1090,7 @@ MpscEventQueue MpscEventQueue::open(
         error = MemoryError::OutOfBounds;
         return queue;
     }
-    if (header.layout_version != kDataPlaneLayoutVersion) {
+    if (header.layout_version != kMpscEventQueueLayoutVersion) {
         error = MemoryError::UnsupportedLayoutVersion;
         return queue;
     }
