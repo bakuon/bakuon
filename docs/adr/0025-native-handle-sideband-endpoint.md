@@ -21,7 +21,7 @@ The versioned HandleBroker record and receiver-side NativeHandleRegistry import 
 
 - This primitive provides local transport establishment, not Worker authentication. The Supervisor must bind the endpoint to the authenticated Worker Process Instance ID and validate all transfer metadata through the existing control-plane protocol.
 - POSIX filesystem permissions limit access to the owning user, not to one process. Windows uses the process default security descriptor plus PIPE_REJECT_REMOTE_CLIENTS; explicit user/session ACL policy remains follow-up hardening.
-- Accept is synchronous and currently has no cancellation or timeout API. The endpoint is one-shot; reconnect/replacement requires a new listener.
+- Accept is synchronous to its caller and bounded by a caller-supplied timeout. POSIX uses `poll`; Windows cancels the synchronous `ConnectNamedPipe` wait when the timeout expires. A timed-out listener is terminal and must be discarded; reconnect/replacement requires a new listener.
 - The listener does not start a Worker receive loop, register transferred handles, send receiver-registration acknowledgements, or expose Supervisor send/revoke orchestration.
 - The current unit test validates same-process endpoint establishment only. It is not an end-to-end multiprocess transfer test.
 
@@ -29,4 +29,5 @@ The versioned HandleBroker record and receiver-side NativeHandleRegistry import 
 
 - Unit test covers listener creation, client connection, accepted-handle validity, and RAII cleanup on the current platform.
 - Linux GCC, Linux Clang, Windows MSVC, and macOS Apple Clang CI remain required.
+- The bounded accept API is a prerequisite for Worker lifecycle integration: a failed or prematurely exited Worker must not leave Supervisor startup/restart blocked indefinitely.
 - This ADR remains Proposed until Worker lifecycle integration and the complete P0.6e acceptance tests are implemented.
