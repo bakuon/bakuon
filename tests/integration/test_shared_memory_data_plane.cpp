@@ -97,7 +97,7 @@ int consume(
     }
 
     {
-        auto lease = pool.try_acquire_read(descriptor);
+        auto lease = pool.try_acquire_read(descriptor, "data-plane-consumer");
         if (!lease || lease->bytes().size() != sizeof(kPayload)
             || std::memcmp(lease->bytes().data(), kPayload, sizeof(kPayload)) != 0) {
             std::cerr << "consumer failed to validate shared payload\n";
@@ -172,7 +172,7 @@ int produce(std::string_view executable)
     const auto producer_base = reinterpret_cast<std::uintptr_t>(mapping_probe->data())
         - static_cast<std::uintptr_t>(pool_offset);
 
-    auto write_lease = pool.try_acquire();
+    auto write_lease = pool.try_acquire("data-plane-producer");
     if (!write_lease) {
         std::cerr << "producer could not acquire a buffer slot\n";
         return EXIT_FAILURE;
