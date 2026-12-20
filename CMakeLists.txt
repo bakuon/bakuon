@@ -235,6 +235,19 @@ if(BAKUON_BUILD_TESTS)
     add_test(NAME bakuon.resource.registry COMMAND bakuon-resource-registry-tests)
     set_tests_properties(bakuon.resource.registry PROPERTIES TIMEOUT 15)
 
+    add_executable(bakuon-supervisor-resource-recovery-integration
+                   tests/integration/test_supervisor_resource_recovery.cpp)
+    target_link_libraries(
+        bakuon-supervisor-resource-recovery-integration
+        PRIVATE bakuon::supervisor bakuon::resource bakuon::warnings
+    )
+    add_dependencies(bakuon-supervisor-resource-recovery-integration bakuon_worker)
+    add_test(
+        NAME bakuon.supervisor.resource_recovery.integration
+        COMMAND bakuon-supervisor-resource-recovery-integration $<TARGET_FILE:bakuon_worker>
+    )
+    set_tests_properties(bakuon.supervisor.resource_recovery.integration PROPERTIES TIMEOUT 20)
+
     add_executable(bakuon-resource-crash-recovery-integration
                    tests/integration/test_resource_crash_recovery.cpp)
     target_link_libraries(
