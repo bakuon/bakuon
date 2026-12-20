@@ -68,6 +68,7 @@ add_library(
     src/platform/native_handle.cpp
     src/platform/handle_broker.cpp
     src/platform/native_handle_registry.cpp
+    src/platform/native_handle_sideband.cpp
     src/platform/shared_memory.cpp
 )
 add_library(bakuon::platform ALIAS bakuon_platform)
@@ -280,6 +281,11 @@ if(BAKUON_BUILD_TESTS)
     target_link_libraries(bakuon-handle-broker-tests PRIVATE bakuon::platform bakuon::warnings)
     add_test(NAME bakuon.platform.handle_broker COMMAND bakuon-handle-broker-tests)
     set_tests_properties(bakuon.platform.handle_broker PROPERTIES TIMEOUT 15)
+
+    add_executable(bakuon-native-handle-sideband-tests tests/unit/test_native_handle_sideband.cpp)
+    target_link_libraries(bakuon-native-handle-sideband-tests PRIVATE bakuon::platform bakuon::warnings)
+    add_test(NAME bakuon.platform.native_handle_sideband COMMAND bakuon-native-handle-sideband-tests)
+    set_tests_properties(bakuon.platform.native_handle_sideband PROPERTIES TIMEOUT 15)
 
     add_executable(bakuon-native-handle-registry-tests tests/unit/test_native_handle_registry.cpp)
     target_link_libraries(bakuon-native-handle-registry-tests PRIVATE bakuon::platform bakuon::warnings)
