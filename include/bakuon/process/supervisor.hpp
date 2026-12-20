@@ -77,6 +77,7 @@ public:
     [[nodiscard]] core::Status ping(std::size_t index);
     [[nodiscard]] core::Status ping(std::string_view worker_id);
     [[nodiscard]] core::Status recover_worker(std::string_view worker_id);
+    // The Supervisor owns the authoritative registry; callers use authenticated Process Instance IDs.
     [[nodiscard]] resource::ResourceRegistry& resource_registry() noexcept;
 
 private:
