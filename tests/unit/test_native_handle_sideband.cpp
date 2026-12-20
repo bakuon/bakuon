@@ -1,4 +1,5 @@
 #include <bakuon/platform/native_handle_sideband.hpp>
+#include <bakuon/platform/handle_broker.hpp>
 
 #include <cstdlib>
 #include <iostream>
@@ -7,6 +8,13 @@
 #include <thread>
 
 #include <bakuon/platform/platform.hpp>
+
+#if defined(_WIN32)
+#    define NOMINMAX
+#    include <windows.h>
+#else
+#    include <unistd.h>
+#endif
 
 #define CHECK(condition) do { if (!(condition)) { std::cerr << "FAIL: " #condition " at " << __LINE__ << '\n'; return EXIT_FAILURE; } } while (false)
 
@@ -34,6 +42,36 @@ int main()
     CHECK(accepted->valid());
     CHECK(error == NativeHandleSidebandError::None);
     CHECK(accept_error == NativeHandleSidebandError::None);
+
+    NativeHandle source;
+    NativeHandle target_process;
+#if defined(_WIN32)
+    HANDLE pipe_read{};
+    HANDLE pipe_write{};
+    CHECK(CreatePipe(&pipe_read, &pipe_write, nullptr, 0) != FALSE);
+    source = NativeHandle{reinterpret_cast<std::intptr_t>(pipe_read)};
+    NativeHandle pipe_writer{reinterpret_cast<std::intptr_t>(pipe_write)};
+    const auto process = OpenProcess(PROCESS_DUP_HANDLE, FALSE, GetCurrentProcessId());
+    CHECK(process != nullptr);
+    target_process = NativeHandle{reinterpret_cast<std::intptr_t>(process)};
+#else
+    int descriptors[2]{};
+    CHECK(::pipe(descriptors) == 0);
+    source = NativeHandle{descriptors[0]};
+    NativeHandle pipe_writer{descriptors[1]};
+#endif
+    const HandleTransferMetadata metadata{501U, 2U, 1U, 1U, 9U};
+    HandleBrokerError broker_error{};
+    const auto receipt = HandleBroker::send_tracked(
+        *connected, source, target_process, metadata, broker_error);
+    CHECK(receipt.has_value());
+    CHECK(broker_error == HandleBrokerError::None);
+    auto received = HandleBroker::receive(*accepted, broker_error);
+    CHECK(received.has_value());
+    CHECK(received->handle.valid());
+    CHECK(received->metadata.resource_id == metadata.resource_id);
+    CHECK(received->metadata.generation == metadata.generation);
+    CHECK(received->metadata.transfer_id == metadata.transfer_id);
     std::cout << "Native handle sideband endpoint checks passed\n";
     return EXIT_SUCCESS;
 }
