@@ -218,7 +218,7 @@ P0.6a 的设计边界记录于 [ADR 0012](../adr/0012-shared-memory-segment-abi.
 
 ### P0.6e — Owner Crash Recovery and Resource Reclamation（实施中）
 
-设计边界记录于 [ADR 0017](../adr/0017-process-death-resource-recovery.md)；共享 Slot Owner 与恢复记录于 [ADR 0018](../adr/0018-shared-buffer-slot-owner-recovery.md)。
+设计边界记录于 [ADR 0017](../adr/0017-process-death-resource-recovery.md)；共享 Slot Owner 与恢复记录于 [ADR 0018](../adr/0018-shared-buffer-slot-owner-recovery.md)。；MPSC Queue Session quarantine 记录于 [ADR 0020](../adr/0020-mpsc-event-queue-session-quarantine.md)。
 
 - 新增 `ResourceRegistry::recover_process(ProcessInstanceId)` 回收原语；Supervisor 持有权威 Registry，并在确认进程退出并 reap 后自动调用。
 - 进程监控替换路径与正常 `Supervisor::stop()` 路径均在成功 wait/reap 后触发恢复；以 Process Instance ID 为身份，不以 PID 作为资源归属键。
@@ -237,7 +237,11 @@ P0.6a 的设计边界记录于 [ADR 0012](../adr/0012-shared-memory-segment-abi.
 - Worker 确认退出并 reap 后，Supervisor 只对其已 attach 的 Buffer Pool Session 调用 `FixedBufferPool::recover_process()`，并解除该进程的 Session attachment；其他存活 Worker 的 Slot 不受影响。
 - Session 仅在无 attached process 时允许 unregister；Supervisor stop 在成功 wait/reap 后完成回收，随后由调用方显式 unregister 释放映射。
 
-**当前限制：** Slot Owner 跟踪和 FixedBufferPool::recover_process() 原语已实现；本次 P0.6e 切片增加 Supervisor-owned Buffer Pool Session 注册、映射保活、Worker Process Instance ID attach/detach，以及确认进程退出并 reap 后的自动 Slot 回收。注册项仅覆盖 Buffer Pool 映射，不代表 MPSC 队列已具备崩溃恢复能力。MPSC producer reservation crash recovery、Native Handle 的远端撤销仍未实现。MPSC 队列发生无法判定的生产者崩溃时必须隔离并重建整个数据面 Session，不得尝试复用可能不一致的队列。
+- MPSC Event Queue 在共享头部增加 Active / Quarantined 终态；Supervisor 持有独立映射并按 Worker Process Instance ID 管理 queue session attachment。
+- Worker 确认退出并 reap 后，Supervisor 将其已 attach 的 MPSC Queue Session 标记为 Quarantined；try_push/try_pop 在观察到隔离状态后返回 QueueStatus::Quarantined。
+- 该策略不尝试恢复单个 reservation；任何已 attach Worker 的死亡都会保守地隔离整个关联 Queue Session。重建必须在所有参与者停止访问后注销旧 Session，并在新共享内存区域注册新队列。
+
+**当前限制：** MPSC reservation 本身仍不可恢复；当前实现只提供 fail-closed 的 Session quarantine 与显式重建边界，不记录单个 reservation 的 Owner。已 attach 进程在确认退出并 reap 后触发隔离；heartbeat timeout 或 IPC disconnect 不触发。Native Handle 的远端撤销/清理仍未实现。
 
 验收标准：
 - Owner/Consumer death recovery、幂等性、存活 Lease 保留和 Generation 隔离有测试。
