@@ -89,7 +89,7 @@ public:
         for (std::uint32_t index = 0; index < length; ++index)
             value.push_back(static_cast<char>(
                 std::to_integer<unsigned char>(bytes_[position_++])));
-        return value.find('\\0') == std::string::npos;
+        return value.find('\0') == std::string::npos;
     }
 
     [[nodiscard]] std::size_t remaining() const noexcept
