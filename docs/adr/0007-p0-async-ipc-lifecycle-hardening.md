@@ -52,3 +52,7 @@ The unit suite now holds an initial write in flight, queues a second frame, inje
 ## P0 scope boundary
 
 The current P0 implementation validates one Worker session per process, asynchronous request multiplexing, deadlines, cancellation, bounded admission, process-exit detection, and graceful/forced shutdown. Automatic reconnect/restart budgets, Worker generation fencing, and dynamic membership remain follow-on work described by ADR 0005; they are not claimed as implemented by this P0 increment.
+
+## Confirmed-reap authority during Supervisor shutdown
+
+A graceful Worker SHUTDOWN request is best-effort because the Worker may exit concurrently with the request or lose its control channel before the acknowledgement is delivered. Supervisor stop therefore does not report a failed or timed-out SHUTDOWN acknowledgement as its final result when the owned process can still be successfully waited/reaped. Process termination and wait/reap failures remain reportable errors. Resource and native-handle recovery still runs only after confirmed wait/reap; a missing acknowledgement or channel disconnect alone is not proof of process death.
