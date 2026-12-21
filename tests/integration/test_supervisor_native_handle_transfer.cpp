@@ -74,12 +74,18 @@ int main(int argc, char** argv)
 
     auto& resources = supervisor.resource_registry();
     bakuon::resource::ResourceError resource_error{};
+    constexpr std::string_view owner_instance_id{"producer-instance"};
+    constexpr std::string_view exporter_instance_id{"exporter-instance"};
     const auto resource_id = resources.create(
         {bakuon::resource::ResourceKind::CpuBuffer, 1U, 0U, 64U,
-         worker->process_instance_id, "native-handle-transfer-integration"},
+         std::string{owner_instance_id}, "native-handle-transfer-integration"},
         resource_error);
     if (!resource_id
-        || !resources.publish(*resource_id, worker->process_instance_id, resource_error)) {
+        || !resources.publish(*resource_id, owner_instance_id, resource_error)
+        || !resources.grant(
+            *resource_id, owner_instance_id, exporter_instance_id,
+            bakuon::resource::Permission::Read | bakuon::resource::Permission::Export,
+            resource_error)) {
         (void)supervisor.stop();
         return fail("could not create and publish the exportable resource");
     }
@@ -87,16 +93,18 @@ int main(int argc, char** argv)
     bakuon::resource::ResourceRegistry foreign_resources;
     const auto foreign_resource_id = foreign_resources.create(
         {bakuon::resource::ResourceKind::CpuBuffer, 1U, 0U, 64U,
-         worker->process_instance_id, "foreign-native-handle-resource"},
+         std::string{owner_instance_id}, "foreign-native-handle-resource"},
         resource_error);
     if (!foreign_resource_id || *foreign_resource_id != *resource_id
-        || !foreign_resources.publish(
-            *foreign_resource_id, worker->process_instance_id, resource_error)) {
+        || !foreign_resources.publish(*foreign_resource_id, owner_instance_id, resource_error)
+        || !foreign_resources.grant(
+            *foreign_resource_id, owner_instance_id, exporter_instance_id,
+            bakuon::resource::Permission::Export, resource_error)) {
         (void)supervisor.stop();
         return fail("could not create the foreign registry resource");
     }
     auto foreign_lease = foreign_resources.acquire(
-        *foreign_resource_id, worker->process_instance_id,
+        *foreign_resource_id, exporter_instance_id,
         bakuon::resource::Permission::Export, resource_error);
     bakuon::platform::NativeHandleTransferIdentity foreign_identity;
     if (!foreign_lease
@@ -107,7 +115,7 @@ int main(int argc, char** argv)
     }
 
     auto read_only_lease = resources.acquire(
-        *resource_id, worker->process_instance_id,
+        *resource_id, exporter_instance_id,
         bakuon::resource::Permission::Read, resource_error);
     bakuon::platform::NativeHandleTransferIdentity rejected_identity;
     if (!read_only_lease
@@ -117,7 +125,7 @@ int main(int argc, char** argv)
         return fail("Supervisor accepted a non-Export lease");
     }
 
-    auto lease = resources.acquire(*resource_id, worker->process_instance_id,
+    auto lease = resources.acquire(*resource_id, exporter_instance_id,
                                    bakuon::resource::Permission::Export, resource_error);
     if (!lease) {
         (void)supervisor.stop();
@@ -134,10 +142,13 @@ int main(int argc, char** argv)
 
     read_only_lease->release();
     lease->release();
+    (void)resources.recover_process(exporter_instance_id);
+    (void)resources.recover_process(owner_instance_id);
     const auto retained_resource = resources.inspect(*resource_id);
-    if (!retained_resource || retained_resource->active_leases != 1U) {
+    if (!retained_resource || retained_resource->active_leases != 1U
+        || retained_resource->state != bakuon::resource::ResourceState::Retiring) {
         (void)supervisor.stop();
-        return fail("active handle transfer did not retain its Export lease");
+        return fail("transfer did not retain its Supervisor-owned Export lease across exporter/owner recovery");
     }
 
     const auto deadline = std::chrono::steady_clock::now() + 6s;
@@ -165,7 +176,8 @@ int main(int argc, char** argv)
         return fail("confirmed Worker reap did not reclaim its transferred handle record");
 
     const auto reclaimed_resource = resources.inspect(*resource_id);
-    if (!reclaimed_resource || reclaimed_resource->active_leases != 0U) {
+    if (!reclaimed_resource || reclaimed_resource->active_leases != 0U
+        || reclaimed_resource->state != bakuon::resource::ResourceState::Destroyed) {
         return fail("confirmed Worker reap did not release the retained Export lease");
     }
 
