@@ -832,9 +832,9 @@ void Supervisor::reconnect_monitor(
                         channel->close();
                     session->process = platform::Process{};
                     {
-                    std::lock_guard sideband_lock(session->sideband_mutex);
-                    session->sideband_transport.reset();
-                }
+                        std::lock_guard sideband_lock(session->sideband_mutex);
+                        session->sideband_transport.reset();
+                    }
                     session->sideband_listener.reset();
                     (void)schedule_restart(session, exit_code);
                 }
@@ -1044,7 +1044,10 @@ void Supervisor::reconnect_monitor(
                         (void)session->process.terminate();
                         continue;
                     }
-                    session->sideband_transport = std::move(*sideband);
+                    {
+                        std::lock_guard sideband_lock(session->sideband_mutex);
+                        session->sideband_transport = std::move(*sideband);
+                    }
                     session->sideband_listener.reset();
                 }
                 ipc::LocalChannel client;
