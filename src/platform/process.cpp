@@ -106,11 +106,13 @@ core::Status Process::launch(const ProcessSpec& spec, Process& out)
     if (has_inherited_handle) {
         inherited_handle = reinterpret_cast<HANDLE>(spec.inherited_handle);
         DWORD handle_flags{};
-        if (!GetHandleInformation(inherited_handle, &handle_flags)
-            || (handle_flags & HANDLE_FLAG_INHERIT) == 0U) {
+        if (!GetHandleInformation(inherited_handle, &handle_flags)) {
             return core::Status::error(core::ErrorCode::InvalidArgument,
-                                       "Worker liveness handle is not inheritable",
-                                       GetLastError());
+                                       "Worker liveness handle is invalid", GetLastError());
+        }
+        if ((handle_flags & HANDLE_FLAG_INHERIT) == 0U) {
+            return core::Status::error(core::ErrorCode::InvalidArgument,
+                                       "Worker liveness handle is not inheritable");
         }
 
         SIZE_T attribute_size{};
@@ -121,7 +123,7 @@ core::Status Process::launch(const ProcessSpec& spec, Process& out)
                                        "failed to size process attribute list", GetLastError());
         }
         attribute_storage.resize(attribute_size);
-        startup_ex.StartupInfo.cb = sizeof(startup_ex);
+        startup_ex.StartupInfo.cb = static_cast<DWORD>(sizeof(startup_ex));
         startup_ex.lpAttributeList =
             reinterpret_cast<LPPROC_THREAD_ATTRIBUTE_LIST>(attribute_storage.data());
         if (!InitializeProcThreadAttributeList(
