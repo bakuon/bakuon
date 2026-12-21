@@ -2456,6 +2456,14 @@ core::Status Supervisor::send_native_handle(
                                    "native handle transfer requires a live Export lease");
     }
 
+    resource::ResourceError resource_error{};
+    auto retained_lease = state_->resource_registry.retain_lease(
+        export_lease, resource_error);
+    if (!retained_lease) {
+        return core::Status::error(core::ErrorCode::InvalidArgument,
+                                   resource::to_string(resource_error));
+    }
+
     std::shared_ptr<WorkerSession> session;
     std::shared_ptr<ipc::AsyncFramedChannel> channel;
     WorkerInfo worker_identity;
@@ -2568,7 +2576,7 @@ core::Status Supervisor::send_native_handle(
         }
         if (!state_->native_handle_transfers.begin(
                 identity, metadata, worker_identity.id, worker_identity.generation,
-                transfer_error, request.message_id())) {
+                std::move(*retained_lease), transfer_error, request.message_id())) {
             return core::Status::error(core::ErrorCode::AlreadyExists,
                                        to_string(transfer_error));
         }
