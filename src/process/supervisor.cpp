@@ -414,7 +414,7 @@ void Supervisor::heartbeat_tick(
         const auto supervisor_id = state->supervisor_process_id;
         const auto timestamp = item.timestamp;
         const auto channel_epoch = item.channel_epoch;
-        const auto send_status = channel->async_request(
+        const auto send_status = session->channel->async_request(
             item.request, kHeartbeatTimeout,
             [weak_state, weak_executor, identity, runtime_id, supervisor_id,
              timestamp, channel_epoch](
