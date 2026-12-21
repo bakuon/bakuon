@@ -2509,7 +2509,12 @@ core::Status Supervisor::send_native_handle(
     const auto receipt = platform::HandleBroker::send_tracked_to_process(
         sideband_transport, source, worker_identity.pid, metadata, broker_error);
     if (!receipt) {
-        static_cast<void>(state_->native_handle_transfers.cancel(identity, transfer_error));
+        if (broker_error == platform::HandleBrokerError::TransferFailed) {
+            static_cast<void>(state_->native_handle_transfers.mark_unknown(
+                identity, transfer_error));
+        } else {
+            static_cast<void>(state_->native_handle_transfers.cancel(identity, transfer_error));
+        }
         return core::Status::error(core::ErrorCode::Io,
                                    platform::to_string(broker_error));
     }
