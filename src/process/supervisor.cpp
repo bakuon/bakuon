@@ -895,6 +895,7 @@ void Supervisor::reconnect_monitor(
                 }
 
                 session->process = std::move(replacement);
+                session->process_spec = spec;
                 const auto launch_status_update = invoke_control(
                     executor, [state, session, next_generation] {
                         std::lock_guard lock(state->mutex);
