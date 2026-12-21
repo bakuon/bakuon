@@ -297,6 +297,22 @@ if(BAKUON_BUILD_TESTS)
     add_test(NAME bakuon.platform.native_handle_revocation COMMAND bakuon-native-handle-revocation-tests)
     set_tests_properties(bakuon.platform.native_handle_revocation PROPERTIES TIMEOUT 15)
 
+    add_executable(bakuon-supervisor-native-handle-transfer-integration
+                   tests/integration/test_supervisor_native_handle_transfer.cpp)
+    target_link_libraries(
+        bakuon-supervisor-native-handle-transfer-integration
+        PRIVATE bakuon::supervisor bakuon::platform bakuon::resource bakuon::warnings
+    )
+    add_dependencies(bakuon-supervisor-native-handle-transfer-integration bakuon_worker)
+    add_test(
+        NAME bakuon.supervisor.native_handle_transfer.integration
+        COMMAND bakuon-supervisor-native-handle-transfer-integration $<TARGET_FILE:bakuon_worker>
+    )
+    set_tests_properties(
+        bakuon.supervisor.native_handle_transfer.integration
+        PROPERTIES TIMEOUT 20
+    )
+
     add_executable(bakuon-memory-slot-recovery-integration
                    tests/integration/test_shared_memory_slot_recovery.cpp)
     target_link_libraries(
