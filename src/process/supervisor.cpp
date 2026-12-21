@@ -904,6 +904,27 @@ void Supervisor::reconnect_monitor(
                     if (channel)
                         channel->close();
                     session->process = platform::Process{};
+                    if (!session->liveness_token_name.empty()) {
+                        const auto token_status =
+                            platform::ProcessLivenessToken::remove(session->liveness_token_name);
+                        if (!token_status) {
+                            (void)invoke_control(executor, [state, session] {
+                                std::lock_guard lock(state->mutex);
+                                const auto worker_it = std::find_if(
+                                    state->workers.begin(), state->workers.end(),
+                                    [&session](const WorkerInfo& worker) {
+                                        return worker.id == session->info.id
+                                            && worker.generation == session->info.generation;
+                                    });
+                                if (worker_it != state->workers.end())
+                                    (void)transition(*worker_it, WorkerState::Failed);
+                                session->restart_scheduled = false;
+                                session->process_failure_handled = true;
+                            });
+                            continue;
+                        }
+                        session->liveness_token_name.clear();
+                    }
                     {
                         std::lock_guard transfer_lock(session->transfer_mutex);
                         session->sideband_transport.reset();
@@ -1050,6 +1071,19 @@ void Supervisor::reconnect_monitor(
                 }
 #endif
                 if (!launch_status) {
+                    if (replacement.valid()) {
+                        if (replacement.running())
+                            static_cast<void>(replacement.terminate());
+                        int failed_exit_code{};
+                        const auto failed_wait =
+                            replacement.wait(kForcedShutdownMs, failed_exit_code);
+                        if (failed_wait)
+                            liveness_token.release_handle();
+                    } else {
+                        liveness_token.release_handle();
+                    }
+                    static_cast<void>(
+                        platform::ProcessLivenessToken::remove(liveness_token_name));
                     (void)invoke_control(executor, [state, session] {
                         std::lock_guard lock(state->mutex);
                         if (!state->running || !session->restart_policy)
@@ -1275,16 +1309,26 @@ core::Status Supervisor::start(std::string_view worker_executable,
         spec.arguments.insert(spec.arguments.end(),
             {"--liveness-token-handle", std::to_string(spec.child_handle)});
         status = platform::Process::launch(spec, session->process);
-        if (!status)
+        if (!status) {
+            liveness_token.release_handle();
+            static_cast<void>(platform::ProcessLivenessToken::remove(liveness_token_name));
             return fail_start(status);
+        }
         liveness_token.release_handle();
         session->liveness_token_name = liveness_token_name;
         auto transfer_target = session->process.duplicate_handle_transfer_target();
 #if defined(_WIN32)
-        if (!transfer_target.valid())
+        if (!transfer_target.valid()) {
+            static_cast<void>(session->process.terminate());
+            int exit_code{};
+            const auto wait_status = session->process.wait(kForcedShutdownMs, exit_code);
+            if (wait_status)
+                static_cast<void>(
+                    platform::ProcessLivenessToken::remove(liveness_token_name));
             return fail_start(core::Status::error(
                 core::ErrorCode::ProcessLaunch,
                 "failed to duplicate Worker process handle for native transfer"));
+        }
 #endif
         {
             std::lock_guard transfer_lock(session->transfer_mutex);
@@ -1517,10 +1561,16 @@ core::Status Supervisor::add_worker(const WorkerSpec& spec)
     const auto rollback = [this, session, worker_id = spec.id] {
         if (session->channel)
             session->channel->close();
-        if (session->process.valid() && session->process.running()) {
-            (void)session->process.terminate();
+        if (session->process.valid()) {
+            if (session->process.running())
+                static_cast<void>(session->process.terminate());
             int exit_code{};
-            (void)session->process.wait(kForcedShutdownMs, exit_code);
+            const auto wait_status = session->process.wait(kForcedShutdownMs, exit_code);
+            if (wait_status && !session->liveness_token_name.empty()) {
+                static_cast<void>(platform::ProcessLivenessToken::remove(
+                    session->liveness_token_name));
+                session->liveness_token_name.clear();
+            }
         }
         session->process = platform::Process{};
         if (control_executor_) {
@@ -1578,6 +1628,8 @@ core::Status Supervisor::add_worker(const WorkerSpec& spec)
         {"--liveness-token-handle", std::to_string(process_spec.child_handle)});
     status = platform::Process::launch(process_spec, session->process);
     if (!status) {
+        liveness_token.release_handle();
+        static_cast<void>(platform::ProcessLivenessToken::remove(liveness_token_name));
         rollback();
         return status;
     }
@@ -2533,6 +2585,14 @@ core::Status Supervisor::stop()
                 recover_process_resources(state_, dead_process_instance_id);
             }
             session->process = platform::Process{};
+            if (!session->liveness_token_name.empty()) {
+                const auto token_status =
+                    platform::ProcessLivenessToken::remove(session->liveness_token_name);
+                if (!token_status && first_error)
+                    first_error = token_status;
+                else if (token_status)
+                    session->liveness_token_name.clear();
+            }
         } else if (first_error) {
             first_error = std::move(wait_status);
         }
