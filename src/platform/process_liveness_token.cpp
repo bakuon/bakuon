@@ -159,15 +159,22 @@ core::Status ProcessLivenessToken::probe(std::string_view name, bool& held)
             held = true;
             return core::Status::ok();
         }
+        if (error == ERROR_FILE_NOT_FOUND || error == ERROR_PATH_NOT_FOUND)
+            return core::Status::error(core::ErrorCode::NotFound,
+                                       "Worker liveness token was not found", error);
         return core::Status::error(core::ErrorCode::Io,
                                    "failed to probe Worker liveness token", error);
     }
     static_cast<void>(CloseHandle(handle));
 #else
     const int descriptor = ::open(path.c_str(), O_RDWR | O_CLOEXEC | O_NOFOLLOW);
-    if (descriptor < 0)
+    if (descriptor < 0) {
+        if (errno == ENOENT)
+            return core::Status::error(core::ErrorCode::NotFound,
+                                       "Worker liveness token was not found", errno);
         return core::Status::error(core::ErrorCode::Io,
                                    "failed to open Worker liveness token", errno);
+    }
     struct stat metadata{};
     if (::fstat(descriptor, &metadata) != 0) {
         const auto error = errno;
@@ -204,14 +211,8 @@ core::Status ProcessLivenessToken::remove(std::string_view name)
     bool held{};
     const auto probe_status = probe(name, held);
     if (!probe_status) {
-#if defined(_WIN32)
-        if (probe_status.native_code == ERROR_FILE_NOT_FOUND
-            || probe_status.native_code == ERROR_PATH_NOT_FOUND)
+        if (probe_status.code == core::ErrorCode::NotFound)
             return core::Status::ok();
-#else
-        if (probe_status.native_code == ENOENT)
-            return core::Status::ok();
-#endif
         return probe_status;
     }
     if (held)
