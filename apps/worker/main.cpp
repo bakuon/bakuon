@@ -3,6 +3,7 @@
 #include <bakuon/platform/native_handle_registry.hpp>
 #include <bakuon/platform/native_handle_sideband.hpp>
 #include <bakuon/platform/platform.hpp>
+#include <bakuon/platform/process_liveness_token.hpp>
 
 #include <charconv>
 #include <chrono>
@@ -118,6 +119,7 @@ int main(int argc, char** argv)
     std::string runtime_id;
     std::string worker_id;
     std::uint64_t generation{};
+    std::intptr_t liveness_token_handle{-1};
     for (int index = 1; index + 1 < argc; index += 2) {
         const std::string_view option{argv[index]};
         const std::string_view value{argv[index + 1]};
@@ -134,13 +136,26 @@ int main(int argc, char** argv)
                 value.data(), value.data() + value.size(), generation);
             if (parsed.ec != std::errc{} || parsed.ptr != value.data() + value.size())
                 return 2;
+        } else if (option == "--liveness-token-handle") {
+            const auto parsed = std::from_chars(
+                value.data(), value.data() + value.size(), liveness_token_handle);
+            if (parsed.ec != std::errc{} || parsed.ptr != value.data() + value.size())
+                return 2;
         } else {
             return 2;
         }
     }
     if (endpoint.empty() || handle_endpoint.empty() || runtime_id.empty()
-        || worker_id.empty() || generation == 0)
+        || worker_id.empty() || generation == 0 || liveness_token_handle < 0)
         return 2;
+
+    bakuon::platform::ProcessLivenessToken liveness_token;
+    auto status = bakuon::platform::ProcessLivenessToken::adopt(
+        liveness_token_handle, liveness_token);
+    if (!status) {
+        std::cerr << status.message << '\\n';
+        return 15;
+    }
 
     bakuon::platform::NativeHandleSidebandError sideband_error{};
     auto sideband_transport = bakuon::platform::connect_native_handle_sideband(
@@ -155,7 +170,7 @@ int main(int argc, char** argv)
     bakuon::platform::NativeHandleRegistry native_handle_registry;
     const auto process_instance_id = bakuon::ipc::make_envelope().source_instance_id();
     std::string supervisor_instance_id;
-    auto status = establish_channel(channel, endpoint, runtime_id, worker_id, generation,
+    status = establish_channel(channel, endpoint, runtime_id, worker_id, generation,
                                     supervisor_instance_id,
                                     kInitialConnectTimeout, kInitialHandshakeTimeout);
     if (!status) {
