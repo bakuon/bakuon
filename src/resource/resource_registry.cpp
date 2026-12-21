@@ -359,10 +359,12 @@ bool ResourceRegistry::owns_lease(const ResourceLease& lease) const noexcept
 }
 
 std::optional<ResourceLease> ResourceRegistry::retain_lease(
-    const ResourceLease& lease, ResourceError& error)
+    const ResourceLease& lease, std::string_view retention_principal_id,
+    ResourceError& error)
 {
     error = ResourceError::None;
-    if (!state_ || lease.state_.lock() != state_ || lease.lease_id_ == 0U
+    if (!state_ || retention_principal_id.empty()
+        || lease.state_.lock() != state_ || lease.lease_id_ == 0U
         || lease.state_value_ == LeaseState::Released) {
         error = ResourceError::InvalidArgument;
         return std::nullopt;
@@ -394,11 +396,11 @@ std::optional<ResourceLease> ResourceRegistry::retain_lease(
     const auto retained_id = state_->next_lease_id++;
     state_->leases.emplace(
         retained_id,
-        LeaseRecord{lease.resource_id_, lease.principal_id_,
+        LeaseRecord{lease.resource_id_, std::string{retention_principal_id},
                     lease.permissions_, LeaseState::Acquired});
     ++resource->second.snapshot.active_leases;
     return ResourceLease{state_, retained_id, lease.resource_id_,
-                         lease.principal_id_, lease.permissions_};
+                         std::string{retention_principal_id}, lease.permissions_};
 }
 
 std::size_t ResourceRegistry::active_resource_count() const {
