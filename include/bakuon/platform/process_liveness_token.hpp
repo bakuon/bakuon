@@ -26,6 +26,7 @@ public:
         std::intptr_t inherited_handle, ProcessLivenessToken& out);
     [[nodiscard]] static core::Status probe(
         std::string_view name, bool& held);
+    [[nodiscard]] static core::Status remove(std::string_view name);
 
     [[nodiscard]] bool valid() const noexcept;
     [[nodiscard]] std::intptr_t native_handle() const noexcept;
