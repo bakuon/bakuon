@@ -132,6 +132,7 @@ core::Status handle_native_handle_register(
     const auto& wire_identity = body.identity();
     acknowledgement = make_envelope();
     acknowledgement.set_runtime_instance_id(std::string{runtime_instance_id});
+    acknowledgement.set_source_instance_id(std::string{process_instance_id});
     acknowledgement.set_target_instance_id(request.source_instance_id());
     acknowledgement.set_worker_id(std::string{worker_id});
     acknowledgement.set_worker_generation(worker_generation);
