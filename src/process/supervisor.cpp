@@ -5,6 +5,7 @@
 #include <bakuon/platform/platform.hpp>
 #include <bakuon/platform/process.hpp>
 #include <bakuon/platform/native_handle_sideband.hpp>
+#include <bakuon/platform/process_liveness_token.hpp>
 #include <bakuon/platform/handle_broker.hpp>
 #include <bakuon/process/supervisor.hpp>
 #include <bakuon/process/restart_policy.hpp>
@@ -1485,7 +1486,7 @@ core::Status Supervisor::add_worker(const WorkerSpec& spec)
         spec.arguments.begin(), spec.arguments.end(), [](const std::string& argument) {
             return argument == "--endpoint" || argument == "--handle-endpoint"
                 || argument == "--runtime-id" || argument == "--worker-id"
-                || argument == "--generation";
+                || argument == "--generation" || argument == "--liveness-token-handle";
         });
     if (!valid_id || spec.executable.empty() || has_reserved_argument)
         return core::Status::error(core::ErrorCode::InvalidArgument,
