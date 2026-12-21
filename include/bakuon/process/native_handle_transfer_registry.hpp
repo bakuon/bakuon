@@ -1,6 +1,7 @@
 #pragma once
 
 #include <bakuon/platform/native_handle_registry.hpp>
+#include <bakuon/resource/resource_registry.hpp>
 
 #include <cstddef>
 #include <cstdint>
@@ -69,6 +70,15 @@ public:
         const platform::HandleTransferMetadata& metadata,
         std::string_view worker_id,
         std::uint64_t worker_generation,
+        NativeHandleTransferError& error,
+        std::uint64_t expected_request_message_id = 0U);
+
+    [[nodiscard]] bool begin(
+        const platform::NativeHandleTransferIdentity& identity,
+        const platform::HandleTransferMetadata& metadata,
+        std::string_view worker_id,
+        std::uint64_t worker_generation,
+        resource::ResourceLease&& retained_lease,
         NativeHandleTransferError& error,
         std::uint64_t expected_request_message_id = 0U);
 
