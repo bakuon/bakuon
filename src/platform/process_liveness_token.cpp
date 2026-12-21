@@ -59,7 +59,7 @@ core::Status ProcessLivenessToken::create(
     ProcessLivenessToken candidate;
 #if defined(_WIN32)
     SECURITY_ATTRIBUTES security{};
-    security.nLength = sizeof(security);
+    security.nLength = static_cast<DWORD>(sizeof(security));
     security.bInheritHandle = TRUE;
     candidate.handle_.reset(reinterpret_cast<std::intptr_t>(CreateFileW(
         path.c_str(), GENERIC_READ | GENERIC_WRITE, 0, &security, CREATE_NEW,
@@ -165,11 +165,16 @@ core::Status ProcessLivenessToken::probe(std::string_view name, bool& held)
         return core::Status::error(core::ErrorCode::Io,
                                    "failed to open Worker liveness token", errno);
     struct stat metadata{};
-    if (::fstat(descriptor, &metadata) != 0 || !S_ISREG(metadata.st_mode)) {
-        const auto error = errno == 0 ? EINVAL : errno;
+    if (::fstat(descriptor, &metadata) != 0) {
+        const auto error = errno;
         static_cast<void>(::close(descriptor));
         return core::Status::error(core::ErrorCode::Io,
-                                   "Worker liveness token is not a regular file", error);
+                                   "failed to inspect Worker liveness token", error);
+    }
+    if (!S_ISREG(metadata.st_mode)) {
+        static_cast<void>(::close(descriptor));
+        return core::Status::error(core::ErrorCode::Io,
+                                   "Worker liveness token is not a regular file", EINVAL);
     }
     int lock_result{};
     do {
@@ -185,7 +190,6 @@ core::Status ProcessLivenessToken::probe(std::string_view name, bool& held)
         return core::Status::error(core::ErrorCode::Io,
                                    "failed to probe Worker liveness lock", error);
     }
-    static_cast<void>(::flock(descriptor, LOCK_UN));
     static_cast<void>(::close(descriptor));
 #endif
     return core::Status::ok();
