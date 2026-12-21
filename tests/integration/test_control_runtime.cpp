@@ -258,6 +258,12 @@ int main(int argc, char** argv)
     if (reserved_args_status.code != bakuon::core::ErrorCode::InvalidArgument
         || runtime.worker("worker-reserved"))
         return fail("WorkerSpec allowed caller arguments to override Supervisor identity");
+    const bakuon::supervisor::WorkerSpec reserved_sideband_spec{
+        "worker-reserved-sideband", argv[1], {"--handle-endpoint", "spoofed"}, {}};
+    const auto reserved_sideband_status = runtime.add_worker(reserved_sideband_spec);
+    if (reserved_sideband_status.code != bakuon::core::ErrorCode::InvalidArgument
+        || runtime.worker("worker-reserved-sideband"))
+        return fail("WorkerSpec allowed caller arguments to override the sideband endpoint");
     if (runtime.remove_worker("worker-unknown").code != bakuon::core::ErrorCode::NotFound)
         return fail("removing an unknown Worker ID did not return NotFound");
     workers = runtime.workers();
