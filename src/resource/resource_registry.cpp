@@ -352,6 +352,12 @@ std::optional<ResourceSnapshot> ResourceRegistry::inspect(ResourceId id) const {
     return found->snapshot;
 }
 
+bool ResourceRegistry::owns_lease(const ResourceLease& lease) const noexcept
+{
+    const auto lease_state = lease.state_.lock();
+    return state_ && lease_state == state_ && static_cast<bool>(lease);
+}
+
 std::size_t ResourceRegistry::active_resource_count() const {
     if (!state_) return 0U;
     std::lock_guard lock(state_->mutex);
