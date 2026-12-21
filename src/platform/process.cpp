@@ -275,4 +275,20 @@ unsigned long Process::pid() const noexcept
 #endif
 }
 
+NativeHandle Process::duplicate_handle_transfer_target() const noexcept
+{
+#if defined(_WIN32)
+    if (!impl_ || impl_->process == nullptr)
+        return {};
+    HANDLE duplicate{};
+    if (!DuplicateHandle(GetCurrentProcess(), impl_->process, GetCurrentProcess(),
+                         &duplicate, PROCESS_DUP_HANDLE, FALSE, 0U)) {
+        return {};
+    }
+    return NativeHandle{reinterpret_cast<std::intptr_t>(duplicate)};
+#else
+    return {};
+#endif
+}
+
 } // namespace bakuon::platform
