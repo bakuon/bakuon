@@ -87,7 +87,7 @@ int main(int argc, char** argv)
         {bakuon::resource::ResourceKind::CpuBuffer, 1U, 0U, 64U,
          worker->process_instance_id, "foreign-native-handle-resource"},
         resource_error);
-    if (!foreign_resource_id
+    if (!foreign_resource_id || *foreign_resource_id != *resource_id
         || !foreign_resources.publish(
             *foreign_resource_id, worker->process_instance_id, resource_error)) {
         (void)supervisor.stop();
