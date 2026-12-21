@@ -65,6 +65,7 @@ add_library(
     src/platform/endpoint.cpp
     src/platform/platform.cpp
     src/platform/process.cpp
+    src/platform/runtime_lock.cpp
     src/platform/native_handle.cpp
     src/platform/handle_broker.cpp
     src/platform/native_handle_registry.cpp
@@ -150,6 +151,11 @@ target_link_libraries(bakuon_worker PRIVATE bakuon::ipc bakuon::warnings)
 
 if(BAKUON_BUILD_TESTS)
     target_compile_definitions(bakuon_supervisor PRIVATE BAKUON_TEST_FAULT_INJECTION=1)
+
+    add_executable(bakuon-runtime-lock-tests tests/unit/test_runtime_lock.cpp)
+    target_link_libraries(bakuon-runtime-lock-tests PRIVATE bakuon::platform bakuon::warnings)
+    add_test(NAME bakuon.platform.runtime_lock COMMAND bakuon-runtime-lock-tests)
+    set_tests_properties(bakuon.platform.runtime_lock PROPERTIES TIMEOUT 10)
 
     add_executable(bakuon-restart-policy-tests tests/unit/test_restart_policy.cpp)
     target_link_libraries(bakuon-restart-policy-tests PRIVATE bakuon::supervisor bakuon::warnings)
