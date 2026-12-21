@@ -1,0 +1,76 @@
+# ADR 0035: Fail-Closed Recovery After Supervisor Process Crash
+
+- Status: Accepted
+- Date: 2026-12-22
+- Scope: P0.6e recovery after abrupt Supervisor process termination
+- Depends on: ADR 0008, ADR 0017, ADR 0018, ADR 0020, ADR 0024, ADR 0028, ADR 0029, ADR 0034
+
+## Context
+
+The current ResourceRegistry, NativeHandleTransferRegistry, Worker sessions, Buffer Pool sessions and MPSC Queue sessions are owned by Supervisor process memory. They are recovered after a Worker has been confirmed exited and reaped, but they do not survive Supervisor process death.
+
+The platform behavior is not equivalent:
+
+- Windows Worker processes are assigned to a Job Object with JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE. Closing the last Job handle after Supervisor death terminates the job.
+- POSIX Workers are launched into dedicated process groups. They currently reconnect to the old control endpoint for a bounded period after channel loss; the process group survives Supervisor death unless explicitly terminated.
+- POSIX named shared-memory objects survive a process crash because the owner destructor does not run and shm_unlink is skipped. Windows named mappings are kernel objects and disappear after the last handle closes.
+
+A replacement Supervisor must not interpret a stale PID, a disconnected IPC channel, a missing ACK, or a corrupt manifest as proof that old processes and handles are gone.
+
+## Decision
+
+### 1. Fail-Closed Runtime Replacement
+
+- A replacement Supervisor never restores the previous Runtime's Worker sessions, ResourceRegistry, NativeHandleTransferRegistry, NativeHandle values, or in-flight transfers.
+- All old native handle transfers are considered unrecoverable. They are not replayed or reconstructed from metadata.
+- Recovery must prove the old Runtime's Worker processes are no longer alive before deleting or reusing resources they may still access.
+- After recovery, the new Supervisor creates a fresh Runtime Instance ID, fresh Worker Process Instance IDs, and fresh Worker generations.
+- Unknown identity, corrupt or unsupported persistence data, inability to acquire the Runtime recovery lock, or inability to prove process termination causes startup to fail without deleting shared resources.
+
+### 2. Exclusive Runtime Ownership
+
+- A per-user Runtime lock serializes Supervisor ownership and startup recovery. It is held for the complete lifetime of a running Supervisor.
+- A second Supervisor must not recover or mutate a Runtime while the lock is held.
+- The lock is released by the operating system on process death; it is not a PID-based lease.
+- Lock acquisition and recovery are one serialized operation. A lock timeout or lock API error is a hard startup failure.
+
+### 3. Durable Recovery Manifest
+
+- Persist a versioned manifest containing the prior Runtime Instance ID, Supervisor process identity, Worker process identities, per-Worker liveness-token identity, and the exact shared-memory logical names owned by the Runtime.
+- The manifest is not a source for restoring Runtime state. It is an allow-list for proving old process termination and cleaning only resources previously registered as Runtime-owned.
+- Updates use a crash-consistent replacement protocol: write a complete temporary file, flush file contents, atomically replace the committed manifest, and flush the containing directory where the platform supports it.
+- The manifest format has a version, bounded lengths/counts, explicit encoding, and integrity check. Unknown versions, truncation, duplicate identities, invalid names, or checksum mismatch fail closed.
+- A resource name is recorded before it becomes eligible for recovery cleanup. A segment that was created but never registered may remain orphaned; recovery must prefer a bounded leak over deleting an unowned or live object.
+
+### 4. Worker Death Proof and Fencing
+
+- Every Worker incarnation receives a unique liveness token created before process launch. The token is held by the Worker process for its lifetime and is listed in the committed manifest.
+- POSIX uses an OS-managed file-lock token whose lock remains held while the child retains its inherited descriptor; the Worker closes the inherited descriptor only when it is ready to exit normally. The Supervisor must not mistake a released token for proof while the process is still alive; process identity is checked as an additional fence.
+- Windows retains the existing kill-on-job-close behavior and records a process creation identity (PID plus creation time) so recovery can distinguish PID reuse. The replacement opens and verifies the exact process incarnation before waiting for termination.
+- POSIX process identity includes PID plus OS process start identity; process-group signaling is permitted only after that identity matches. A reused PID or mismatched start identity is never signaled.
+- A parent-death watchdog is used as a prompt termination mechanism, not as the sole proof of death.
+- Recovery waits only within a bounded deadline. If any old Worker remains alive or its identity cannot be verified, startup fails and leaves all shared resources untouched.
+
+### 5. Resource Cleanup
+
+- After every manifest-listed Worker is proven exited, recovery marks all prior native handle transfers abandoned; it does not restore remote handles.
+- POSIX shared-memory names are unlinked only when they appear in the validated manifest and old Worker termination has been proven. Windows cleanup relies on kernel handle lifetime; no attempt is made to reconstruct a mapping.
+- Recovery removes the old manifest only after all required cleanup succeeds. Partial cleanup remains retryable and idempotent.
+- A fresh Runtime is not published as active until recovery and manifest initialization complete.
+
+## Consequences
+
+- Supervisor restart is a new Runtime, not a continuation of the old Runtime.
+- Existing clients must reconnect and reinitialize their Runtime-level state.
+- A corrupt manifest or unprovable process state can block startup until an operator resolves it; this is intentional.
+- Unregistered POSIX shared-memory objects can leak rather than risk unsafe deletion.
+- Native Handle transfers are never restored after Supervisor crash.
+
+## Validation
+
+- Unit tests cover manifest encoding/decoding, bounds, checksum, duplicate records, atomic replacement and corrupt/truncated input.
+- Platform tests cover exclusive Runtime lock acquisition, crash release, Worker liveness tokens, process-incarnation matching and PID-reuse fencing.
+- A real multiprocess integration test starts a Supervisor and Workers, registers shared-memory resources and native handle transfers, hard-terminates the Supervisor, then starts a replacement Supervisor.
+- The replacement must prove all old Workers exited, reject stale Runtime/Worker/Transfer identities, clean only manifest-listed POSIX shared-memory objects, and successfully start a fresh Runtime.
+- A second live Supervisor must be rejected while the first owns the Runtime lock.
+- Linux GCC, Linux Clang, Windows MSVC and macOS Apple Clang CI are required. Local build/test results must be reported separately and never inferred from CI.
