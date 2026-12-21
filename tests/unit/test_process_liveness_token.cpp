@@ -38,6 +38,13 @@ bool run_child(std::string_view executable, std::chrono::milliseconds lifetime,
         static_cast<void>(child.terminate());
         return false;
     }
+    const auto premature_remove =
+        bakuon::platform::ProcessLivenessToken::remove(token_name);
+    if (premature_remove
+        || premature_remove.code != bakuon::core::ErrorCode::AlreadyExists) {
+        static_cast<void>(child.terminate());
+        return false;
+    }
 
     if (force_termination) {
         std::this_thread::sleep_for(std::chrono::milliseconds{50});
