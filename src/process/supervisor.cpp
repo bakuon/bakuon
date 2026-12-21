@@ -1032,6 +1032,9 @@ void Supervisor::reconnect_monitor(
                     spec.arguments.begin(), spec.arguments.end(), "--liveness-token-handle");
                 if (!launch_status || token_handle_arg == spec.arguments.end()
                     || std::next(token_handle_arg) == spec.arguments.end()) {
+                    liveness_token.release_handle();
+                    static_cast<void>(
+                        platform::ProcessLivenessToken::remove(liveness_token_name));
                     (void)invoke_control(executor, [state, session] {
                         std::lock_guard lock(state->mutex);
                         const auto worker_it = std::find_if(
@@ -2554,8 +2557,17 @@ core::Status Supervisor::stop()
     }
 
     for (const auto& session : snapshot.second) {
-        if (!session->process.valid())
+        if (!session->process.valid()) {
+            if (!session->liveness_token_name.empty()) {
+                const auto token_status =
+                    platform::ProcessLivenessToken::remove(session->liveness_token_name);
+                if (!token_status && first_error)
+                    first_error = token_status;
+                else if (token_status)
+                    session->liveness_token_name.clear();
+            }
             continue;
+        }
 
         int exit_code{};
         auto wait_status = core::Status::ok();
