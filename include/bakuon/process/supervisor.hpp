@@ -82,6 +82,14 @@ public:
     [[nodiscard]] resource::ResourceRegistry& resource_registry() noexcept;
     // Transfer lifecycle records remain Supervisor-owned and are reconciled after confirmed process reap.
     [[nodiscard]] NativeHandleTransferRegistry& native_handle_transfers() noexcept;
+    [[nodiscard]] core::Status send_native_handle(
+        std::string_view worker_id,
+        const resource::ResourceLease& export_lease,
+        const platform::NativeHandle& source,
+        std::uint32_t handle_kind,
+        std::uint32_t access_mask,
+        platform::NativeHandleTransferIdentity& transfer_identity,
+        std::chrono::milliseconds acknowledgement_timeout = std::chrono::seconds{5});
     [[nodiscard]] core::Status register_buffer_pool_session(
         std::string_view session_id,
         std::string_view segment_name,
