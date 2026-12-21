@@ -24,7 +24,7 @@ using namespace std::chrono_literals;
 
 int fail(std::string_view message)
 {
-    std::cerr << "FAIL: " << message << '\\n';
+    std::cerr << "FAIL: " << message << '\n';
     return EXIT_FAILURE;
 }
 
@@ -181,6 +181,6 @@ int main(int argc, char** argv)
         return fail("replacement transfer or retained resource was not reclaimed after confirmed reap");
     }
 
-    std::cout << "Supervisor ambiguous transfer and restart fencing passed\\n";
+    std::cout << "Supervisor ambiguous transfer and restart fencing passed\n";
     return EXIT_SUCCESS;
 }
