@@ -89,12 +89,12 @@ message NativeHandleRegisterRequest {
 }
 message NativeHandleRegisterAck {
   enum Result {
-    RESULT_UNSPECIFIED = 0;
-    REGISTERED = 1;
-    INVALID_IDENTITY = 2;
-    INVALID_METADATA = 3;
-    RECEIVE_FAILED = 4;
-    DUPLICATE_TRANSFER = 5;
+    REGISTER_RESULT_UNSPECIFIED = 0;
+    REGISTER_RESULT_REGISTERED = 1;
+    REGISTER_RESULT_INVALID_IDENTITY = 2;
+    REGISTER_RESULT_INVALID_METADATA = 3;
+    REGISTER_RESULT_RECEIVE_FAILED = 4;
+    REGISTER_RESULT_DUPLICATE_TRANSFER = 5;
   }
   NativeHandleTransferIdentity identity = 1;
   uint32 handle_kind = 2;
