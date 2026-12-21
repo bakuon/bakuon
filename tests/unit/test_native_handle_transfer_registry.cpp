@@ -23,10 +23,10 @@ int main()
         700U, 3U, "worker-instance-a", 19U};
     const platform::HandleTransferMetadata metadata{700U, 3U, 2U, 1U, 19U};
 
-    if (!registry.begin(identity, metadata, "renderer-a", 4U, error))
+    if (!registry.begin(identity, metadata, "renderer-a", 4U, error, 314U))
         return fail("could not reserve a pending transfer");
     const auto pending = registry.inspect(identity);
-    if (!pending || pending->state != supervisor::NativeHandleTransferState::Pending)
+    if (!pending || pending->state != supervisor::NativeHandleTransferState::Pending\n        || pending->expected_request_message_id != 314U)
         return fail("new transfer was not Pending");
     if (registry.begin(identity, metadata, "renderer-a", 4U, error)
         || error != supervisor::NativeHandleTransferError::Duplicate)
