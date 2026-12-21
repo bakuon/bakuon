@@ -38,6 +38,7 @@ struct RuntimeLock::Impl final
     }
 };
 
+RuntimeLock::RuntimeLock() noexcept = default;
 RuntimeLock::~RuntimeLock() = default;
 RuntimeLock::RuntimeLock(RuntimeLock&&) noexcept = default;
 RuntimeLock& RuntimeLock::operator=(RuntimeLock&&) noexcept = default;
