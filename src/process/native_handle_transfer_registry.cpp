@@ -59,8 +59,13 @@ struct TransferKey final {
 } // namespace
 
 struct NativeHandleTransferRegistry::Impl final {
+    struct Record final {
+        NativeHandleTransferSnapshot snapshot;
+        std::optional<resource::ResourceLease> retained_lease;
+    };
+
     mutable std::mutex mutex;
-    std::map<TransferKey, NativeHandleTransferSnapshot> records;
+    std::map<TransferKey, Record> records;
 };
 
 NativeHandleTransferRegistry::NativeHandleTransferRegistry()
@@ -109,7 +114,54 @@ bool NativeHandleTransferRegistry::begin(
     NativeHandleTransferSnapshot snapshot{
         identity, metadata, std::string{worker_id}, worker_generation,
         NativeHandleTransferState::Pending, expected_request_message_id};
-    impl_->records.emplace(key, std::move(snapshot));
+    impl_->records.emplace(key, Impl::Record{std::move(snapshot), std::nullopt});
+    return true;
+}
+
+bool NativeHandleTransferRegistry::begin(
+    const platform::NativeHandleTransferIdentity& identity,
+    const platform::HandleTransferMetadata& metadata,
+    std::string_view worker_id,
+    std::uint64_t worker_generation,
+    resource::ResourceLease&& retained_lease,
+    NativeHandleTransferError& error,
+    std::uint64_t expected_request_message_id)
+{
+    error = NativeHandleTransferError::None;
+    if (!valid_identity(identity)) {
+        error = NativeHandleTransferError::InvalidIdentity;
+        return false;
+    }
+    if (!valid_metadata(identity, metadata)
+        || !retained_lease
+        || retained_lease.resource_id().value != identity.resource_id
+        || retained_lease.resource_id().generation != identity.generation
+        || !resource::contains_permissions(retained_lease.permissions(),
+                                           resource::Permission::Export)) {
+        error = NativeHandleTransferError::InvalidMetadata;
+        return false;
+    }
+    if (worker_id.empty() || worker_generation == 0U) {
+        error = NativeHandleTransferError::InvalidWorker;
+        return false;
+    }
+    if (!impl_) {
+        error = NativeHandleTransferError::InvalidState;
+        return false;
+    }
+
+    const auto key = make_key(identity);
+    const std::lock_guard lock{impl_->mutex};
+    if (impl_->records.contains(key)) {
+        error = NativeHandleTransferError::Duplicate;
+        return false;
+    }
+    NativeHandleTransferSnapshot snapshot{
+        identity, metadata, std::string{worker_id}, worker_generation,
+        NativeHandleTransferState::Pending, expected_request_message_id};
+    impl_->records.emplace(
+        key, Impl::Record{std::move(snapshot),
+                          std::optional<resource::ResourceLease>{std::move(retained_lease)}});
     return true;
 }
 
@@ -132,7 +184,7 @@ bool NativeHandleTransferRegistry::activate(
         error = NativeHandleTransferError::NotFound;
         return false;
     }
-    if (found->second.state != NativeHandleTransferState::Pending) {
+    if (found->second.snapshot.state != NativeHandleTransferState::Pending) {
         error = NativeHandleTransferError::InvalidState;
         return false;
     }
@@ -278,7 +330,7 @@ NativeHandleTransferRecoveryReport NativeHandleTransferRegistry::process_exited(
     const std::lock_guard lock{impl_->mutex};
     for (auto& [key, record] : impl_->records) {
         static_cast<void>(key);
-        if (record.identity.process_instance_id == process_instance_id
+        if (record.snapshot.identity.process_instance_id == process_instance_id
             && !terminal(record.state)) {
             record.state = NativeHandleTransferState::ProcessExited;
             ++report.marked_process_exited;
@@ -296,7 +348,7 @@ std::optional<NativeHandleTransferSnapshot> NativeHandleTransferRegistry::inspec
     const auto found = impl_->records.find(make_key(identity));
     if (found == impl_->records.end())
         return std::nullopt;
-    return found->second;
+    return found->second.snapshot;
 }
 
 std::size_t NativeHandleTransferRegistry::transfer_count() const noexcept
