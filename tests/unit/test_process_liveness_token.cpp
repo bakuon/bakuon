@@ -59,7 +59,10 @@ bool run_child(std::string_view executable, std::chrono::milliseconds lifetime,
         return false;
 
     held = true;
-    return bakuon::platform::ProcessLivenessToken::probe(token_name, held) && !held;
+    if (!bakuon::platform::ProcessLivenessToken::probe(token_name, held) || held)
+        return false;
+    return bakuon::platform::ProcessLivenessToken::remove(token_name)
+        && bakuon::platform::ProcessLivenessToken::remove(token_name);
 }
 
 } // namespace
