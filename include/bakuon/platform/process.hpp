@@ -32,6 +32,7 @@ public:
     [[nodiscard]] core::Status        wait(int timeout_ms, int& exit_code) noexcept;
     [[nodiscard]] bool                valid() const noexcept;
     [[nodiscard]] unsigned long       pid() const noexcept;
+    [[nodiscard]] core::Status        identity(std::string& value) const;
     [[nodiscard]] NativeHandle duplicate_handle_transfer_target() const noexcept;
 
 private:
