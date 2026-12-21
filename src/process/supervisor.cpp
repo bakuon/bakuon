@@ -207,6 +207,73 @@ void post_control(const std::shared_ptr<ipc::AsyncSerialExecutor>& executor,
     return false;
 }
 
+[[nodiscard]] std::optional<NativeHandleRevokeResult> consume_native_handle_revoke_ack(
+    NativeHandleTransferRegistry& transfers,
+    const protocol::v1::Envelope& acknowledgement,
+    const platform::NativeHandleTransferIdentity& expected_identity,
+    std::string_view runtime_instance_id,
+    std::string_view supervisor_process_id,
+    const WorkerInfo& worker,
+    std::uint64_t expected_request_message_id)
+{
+    if (!acknowledgement.has_native_handle_revoke_ack()
+        || acknowledgement.message_id() == 0U
+        || acknowledgement.correlation_id() != expected_request_message_id
+        || expected_request_message_id == 0U
+        || acknowledgement.protocol_major() != ipc::kProtocolMajor
+        || acknowledgement.protocol_minor() > ipc::kProtocolMinor
+        || acknowledgement.runtime_instance_id() != runtime_instance_id
+        || acknowledgement.source_instance_id() != worker.process_instance_id
+        || acknowledgement.target_instance_id() != supervisor_process_id
+        || acknowledgement.worker_id() != worker.id
+        || acknowledgement.worker_generation() != worker.generation) {
+        return std::nullopt;
+    }
+
+    const auto& body = acknowledgement.native_handle_revoke_ack();
+    const auto& wire_identity = body.identity();
+    const platform::NativeHandleTransferIdentity identity{
+        wire_identity.resource_id(), wire_identity.generation(),
+        wire_identity.process_instance_id(), wire_identity.transfer_id()};
+    const auto pending = transfers.inspect(identity);
+    if (identity.resource_id != expected_identity.resource_id
+        || identity.generation != expected_identity.generation
+        || identity.process_instance_id != expected_identity.process_instance_id
+        || identity.transfer_id != expected_identity.transfer_id
+        || !pending || pending->state != NativeHandleTransferState::Revoking
+        || pending->worker_id != worker.id
+        || pending->worker_generation != worker.generation
+        || pending->metadata.handle_kind != body.handle_kind()
+        || pending->metadata.access_mask != body.access_mask()) {
+        return std::nullopt;
+    }
+
+    NativeHandleRevokeResult result{NativeHandleRevokeResult::Unknown};
+    switch (body.result()) {
+    case protocol::v1::NativeHandleRevokeAck::RELEASED:
+        result = NativeHandleRevokeResult::Released;
+        break;
+    case protocol::v1::NativeHandleRevokeAck::IN_USE:
+        result = NativeHandleRevokeResult::InUse;
+        break;
+    case protocol::v1::NativeHandleRevokeAck::NOT_FOUND:
+        result = NativeHandleRevokeResult::NotFound;
+        break;
+    case protocol::v1::NativeHandleRevokeAck::INVALID_IDENTITY:
+        result = NativeHandleRevokeResult::InvalidIdentity;
+        break;
+    case protocol::v1::NativeHandleRevokeAck::INVALID_METADATA:
+    case protocol::v1::NativeHandleRevokeAck::RESULT_UNSPECIFIED:
+        result = NativeHandleRevokeResult::InvalidMetadata;
+        break;
+    }
+
+    NativeHandleTransferError error{};
+    if (!transfers.complete_revoke(identity, result, error))
+        return std::nullopt;
+    return result;
+}
+
 } // namespace
 
 struct Supervisor::WorkerSession final {
@@ -2433,6 +2500,167 @@ core::Status Supervisor::stop()
 NativeHandleTransferRegistry& Supervisor::native_handle_transfers() noexcept
 {
     return state_->native_handle_transfers;
+}
+
+core::Status Supervisor::revoke_native_handle(
+    const platform::NativeHandleTransferIdentity& transfer_identity,
+    NativeHandleRevokeResult& revoke_result,
+    std::chrono::milliseconds acknowledgement_timeout)
+{
+    revoke_result = NativeHandleRevokeResult::Unknown;
+    if (transfer_identity.resource_id == 0U || transfer_identity.generation == 0U
+        || transfer_identity.process_instance_id.empty()
+        || transfer_identity.process_instance_id.find('\\0') != std::string::npos
+        || transfer_identity.transfer_id == 0U
+        || acknowledgement_timeout.count() <= 0) {
+        return core::Status::error(core::ErrorCode::InvalidArgument,
+                                   "native handle revoke arguments are invalid");
+    }
+
+    const auto transfer = state_->native_handle_transfers.inspect(transfer_identity);
+    if (!transfer)
+        return core::Status::error(core::ErrorCode::NotFound,
+                                   "native handle transfer was not found");
+
+    std::shared_ptr<WorkerSession> session;
+    std::shared_ptr<ipc::AsyncFramedChannel> channel;
+    WorkerInfo worker_identity;
+    std::string runtime_id;
+    std::string supervisor_id;
+    {
+        std::lock_guard lock(state_->mutex);
+        if (!state_->running)
+            return core::Status::error(core::ErrorCode::Cancelled,
+                                       "native handle revoke requires a running Supervisor");
+        const auto* worker = find_worker(state_->workers, transfer->worker_id,
+            transfer->worker_generation, transfer_identity.process_instance_id);
+        if (!worker || worker->state != WorkerState::Ready || !worker->ready)
+            return core::Status::error(core::ErrorCode::NotFound,
+                                       "native handle target Worker is not Ready");
+        const auto found_session = std::find_if(
+            state_->sessions.begin(), state_->sessions.end(),
+            [&transfer, &transfer_identity](const auto& candidate) {
+                return candidate->info.id == transfer->worker_id
+                    && candidate->info.generation == transfer->worker_generation
+                    && candidate->info.process_instance_id
+                        == transfer_identity.process_instance_id
+                    && !candidate->process_reaped && candidate->channel
+                    && candidate->channel->is_open();
+            });
+        if (found_session == state_->sessions.end())
+            return core::Status::error(core::ErrorCode::NotFound,
+                                       "native handle target Worker session is disconnected");
+        session = *found_session;
+        channel = session->channel;
+        worker_identity = *worker;
+        runtime_id = state_->runtime_id;
+        supervisor_id = state_->supervisor_process_id;
+    }
+
+    const std::lock_guard send_lock(session->transfer_send_mutex);
+    {
+        std::lock_guard lock(state_->mutex);
+        const auto* current_worker = find_worker(state_->workers, worker_identity.id,
+            worker_identity.generation, worker_identity.process_instance_id);
+        const bool session_current = std::ranges::any_of(
+            state_->sessions, [&session](const auto& candidate) {
+                return candidate == session;
+            });
+        if (!state_->running || !session_current || session->process_reaped
+            || session->channel != channel || !channel->is_open()
+            || current_worker == nullptr || current_worker->state != WorkerState::Ready
+            || !current_worker->ready) {
+            return core::Status::error(core::ErrorCode::Cancelled,
+                                       "native handle target Worker changed before revoke");
+        }
+    }
+
+    auto request = ipc::make_envelope();
+    request.set_runtime_instance_id(runtime_id);
+    request.set_source_instance_id(supervisor_id);
+    request.set_target_instance_id(worker_identity.process_instance_id);
+    request.set_worker_id(worker_identity.id);
+    request.set_worker_generation(worker_identity.generation);
+    auto* body = request.mutable_native_handle_revoke_request();
+    body->mutable_identity()->set_resource_id(transfer_identity.resource_id);
+    body->mutable_identity()->set_generation(transfer_identity.generation);
+    body->mutable_identity()->set_process_instance_id(
+        transfer_identity.process_instance_id);
+    body->mutable_identity()->set_transfer_id(transfer_identity.transfer_id);
+    body->set_handle_kind(transfer->metadata.handle_kind);
+    body->set_access_mask(transfer->metadata.access_mask);
+
+    NativeHandleTransferError transfer_error{};
+    if (!state_->native_handle_transfers.begin_revoke(
+            transfer_identity, transfer_error)) {
+        return core::Status::error(
+            transfer_error == NativeHandleTransferError::NotFound
+                ? core::ErrorCode::NotFound : core::ErrorCode::InvalidArgument,
+            to_string(transfer_error));
+    }
+
+    auto completion = std::make_shared<
+        std::promise<std::pair<core::Status, NativeHandleRevokeResult>>>();
+    auto completed = std::make_shared<std::atomic_bool>(false);
+    auto result = completion->get_future();
+    const auto send_status = channel->async_request(
+        request, acknowledgement_timeout,
+        [weak_state = std::weak_ptr<SharedState>{state_}, completion, completed,
+         transfer_identity, worker_identity, runtime_id, supervisor_id,
+         request_message_id = request.message_id()](
+            core::Status request_status,
+            protocol::v1::Envelope acknowledgement) mutable {
+            const auto callback_state = weak_state.lock();
+            if (!callback_state)
+                return;
+
+            auto callback_status = std::move(request_status);
+            auto callback_result = NativeHandleRevokeResult::Unknown;
+            if (callback_status) {
+                const auto acknowledged = consume_native_handle_revoke_ack(
+                    callback_state->native_handle_transfers, acknowledgement,
+                    transfer_identity, runtime_id, supervisor_id, worker_identity,
+                    request_message_id);
+                if (acknowledged) {
+                    callback_result = *acknowledged;
+                } else {
+                    NativeHandleTransferError error{};
+                    static_cast<void>(callback_state->native_handle_transfers.mark_unknown(
+                        transfer_identity, error));
+                    callback_status = core::Status::error(
+                        core::ErrorCode::Protocol,
+                        "native handle revoke acknowledgement failed identity or correlation validation");
+                }
+            } else {
+                NativeHandleTransferError error{};
+                static_cast<void>(callback_state->native_handle_transfers.mark_unknown(
+                    transfer_identity, error));
+            }
+
+            if (!completed->exchange(true))
+                completion->set_value(
+                    {std::move(callback_status), callback_result});
+        });
+    if (!send_status) {
+        NativeHandleTransferError error{};
+        static_cast<void>(state_->native_handle_transfers.mark_unknown(
+            transfer_identity, error));
+        return send_status;
+    }
+
+    if (result.wait_for(acknowledgement_timeout + std::chrono::milliseconds{250})
+        != std::future_status::ready) {
+        (void)channel->cancel_request(request.message_id());
+        NativeHandleTransferError error{};
+        static_cast<void>(state_->native_handle_transfers.mark_unknown(
+            transfer_identity, error));
+        return core::Status::error(core::ErrorCode::Timeout,
+                                   "native handle revoke acknowledgement timed out");
+    }
+
+    auto [completion_status, acknowledged_result] = result.get();
+    revoke_result = acknowledged_result;
+    return completion_status;
 }
 
 core::Status Supervisor::send_native_handle(
