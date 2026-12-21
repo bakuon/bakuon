@@ -655,8 +655,12 @@ int main(int argc, char** argv)
     auto stop_result = std::async(std::launch::async, [&stop_race_runtime] {
         return stop_race_runtime.stop();
     });
-    if (stop_result.wait_for(std::chrono::seconds{5}) != std::future_status::ready
-        || !stop_result.get()) {
+    if (stop_result.wait_for(std::chrono::seconds{5}) != std::future_status::ready)
+        return fail("Supervisor stop raced with process exit and did not complete cleanly");
+    status = stop_result.get();
+    if (!status) {
+        std::cerr << "Supervisor stop status: " << status.message
+                  << " (code=" << static_cast<std::uint32_t>(status.code) << ")\\n";
         return fail("Supervisor stop raced with process exit and did not complete cleanly");
     }
     std::this_thread::sleep_for(std::chrono::milliseconds{150});
