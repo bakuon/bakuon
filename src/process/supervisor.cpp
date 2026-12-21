@@ -906,7 +906,7 @@ void Supervisor::reconnect_monitor(
                 *std::next(sideband_arg) = sideband_endpoint;
                 session->sideband_listener = std::move(*sideband_listener);
                 session->sideband_endpoint = sideband_endpoint;
-                {
+                   {
                     std::lock_guard sideband_lock(session->sideband_mutex);
                     session->sideband_transport.reset();
                 }
@@ -1171,9 +1171,9 @@ core::Status Supervisor::start(std::string_view worker_executable,
                 core::ErrorCode::Timeout, platform::to_string(accepted_sideband_error)));
         }
         {
-        std::lock_guard sideband_lock(session->sideband_mutex);
-        session->sideband_transport = std::move(*accepted_sideband);
-    }
+            std::lock_guard sideband_lock(session->sideband_mutex);
+            session->sideband_transport = std::move(*accepted_sideband);
+        }
         session->sideband_listener.reset();
 
         ipc::LocalChannel client;
