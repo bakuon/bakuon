@@ -1,5 +1,6 @@
 #include <bakuon/ipc/native_handle_revocation.hpp>
 #include <bakuon/ipc/local_channel.hpp>
+#include <bakuon/platform/handle_broker.hpp>
 
 #include <cstdlib>
 #include <iostream>
