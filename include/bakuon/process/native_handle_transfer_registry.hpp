@@ -12,6 +12,8 @@
 
 namespace bakuon::supervisor {
 
+class Supervisor;
+
 enum class NativeHandleTransferState : std::uint8_t {
     Pending,
     Active,
@@ -73,15 +75,6 @@ public:
         NativeHandleTransferError& error,
         std::uint64_t expected_request_message_id = 0U);
 
-    [[nodiscard]] bool begin(
-        const platform::NativeHandleTransferIdentity& identity,
-        const platform::HandleTransferMetadata& metadata,
-        std::string_view worker_id,
-        std::uint64_t worker_generation,
-        resource::ResourceLease&& retained_lease,
-        NativeHandleTransferError& error,
-        std::uint64_t expected_request_message_id = 0U);
-
     [[nodiscard]] bool activate(
         const platform::NativeHandleTransferIdentity& identity,
         NativeHandleTransferError& error);
@@ -112,6 +105,16 @@ public:
     [[nodiscard]] std::size_t transfer_count() const noexcept;
 
 private:
+    friend class Supervisor;
+    [[nodiscard]] bool begin(
+        const platform::NativeHandleTransferIdentity& identity,
+        const platform::HandleTransferMetadata& metadata,
+        std::string_view worker_id,
+        std::uint64_t worker_generation,
+        resource::ResourceLease&& retained_lease,
+        NativeHandleTransferError& error,
+        std::uint64_t expected_request_message_id = 0U);
+
     struct Impl;
     std::unique_ptr<Impl> impl_;
 };
