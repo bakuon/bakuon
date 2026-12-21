@@ -1,5 +1,6 @@
 #include <bakuon/platform/runtime_lock.hpp>
 
+#include <algorithm>
 #include <filesystem>
 #include <string>
 #include <system_error>
