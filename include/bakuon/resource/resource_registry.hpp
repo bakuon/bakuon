@@ -6,6 +6,8 @@
 #include <string>
 #include <string_view>
 
+namespace bakuon::supervisor { class Supervisor; }
+
 namespace bakuon::resource {
 
 enum class ResourceKind : std::uint32_t { CpuBuffer = 1U, CpuFrame = 2U, CpuChunk = 3U };
@@ -115,12 +117,13 @@ public:
     [[nodiscard]] RecoveryReport recover_process(std::string_view dead_process_instance_id);
     [[nodiscard]] std::optional<ResourceSnapshot> inspect(ResourceId id) const;
     [[nodiscard]] std::size_t active_resource_count() const;
+private:
+    friend class bakuon::supervisor::Supervisor;
     [[nodiscard]] bool owns_lease(const ResourceLease& lease) const noexcept;
     [[nodiscard]] std::optional<ResourceLease> retain_lease(
         const ResourceLease& lease, std::string_view retention_principal_id,
         ResourceError& error);
 
-private:
     std::shared_ptr<detail::RegistryState> state_;
 };
 
