@@ -13,13 +13,6 @@
 
 namespace {
 
-bool require(bool condition, std::string_view message)
-{
-    if (!condition)
-        std::cerr << message << '\\n';
-    return condition;
-}
-
 bool run_child(std::string_view executable, std::chrono::milliseconds lifetime,
                bool force_termination)
 {
