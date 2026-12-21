@@ -1,6 +1,8 @@
 #include <bakuon/platform/process.hpp>
 
+#include <cstddef>
 #include <cstdint>
+#include <limits>
 #include <fstream>
 #include <sstream>
 #include <string>
@@ -12,6 +14,7 @@
 #    include <windows.h>
 #else
 #    include <cerrno>
+#    include <fcntl.h>
 #    include <chrono>
 #    include <signal.h>
 #    include <spawn.h>
@@ -64,10 +67,21 @@ core::Status Process::launch(const ProcessSpec& spec, Process& out)
     if (spec.executable.empty())
         return core::Status::error(core::ErrorCode::InvalidArgument, "empty executable");
 
+    const bool has_inherited_handle = spec.inherited_handle >= 0;
+    if (has_inherited_handle != (spec.child_handle >= 0)) {
+        return core::Status::error(core::ErrorCode::InvalidArgument,
+                                   "inherited and child handle values must be supplied together");
+    }
+
     Process process;
     process.impl_ = std::make_unique<Impl>();
 
 #if defined(_WIN32)
+    if (has_inherited_handle && spec.child_handle != spec.inherited_handle) {
+        return core::Status::error(core::ErrorCode::InvalidArgument,
+                                   "Windows inherited handle value cannot be remapped");
+    }
+
     std::string command = "\"" + spec.executable + "\"";
     for (const auto& argument : spec.arguments) {
         command += " \"";
@@ -82,17 +96,67 @@ core::Status Process::launch(const ProcessSpec& spec, Process& out)
 
     STARTUPINFOA startup{};
     startup.cb = sizeof(startup);
+    STARTUPINFOEXA startup_ex{};
+    std::vector<std::byte> attribute_storage;
+    STARTUPINFOA* startup_info = &startup;
+    DWORD creation_flags = CREATE_NO_WINDOW | CREATE_SUSPENDED;
+    HANDLE inherited_handle{};
+    bool attributes_initialized{};
+
+    if (has_inherited_handle) {
+        inherited_handle = reinterpret_cast<HANDLE>(spec.inherited_handle);
+        DWORD handle_flags{};
+        if (!GetHandleInformation(inherited_handle, &handle_flags)
+            || (handle_flags & HANDLE_FLAG_INHERIT) == 0U) {
+            return core::Status::error(core::ErrorCode::InvalidArgument,
+                                       "Worker liveness handle is not inheritable",
+                                       GetLastError());
+        }
+
+        SIZE_T attribute_size{};
+        static_cast<void>(InitializeProcThreadAttributeList(
+            nullptr, 1, 0, &attribute_size));
+        if (attribute_size == 0U) {
+            return core::Status::error(core::ErrorCode::ProcessLaunch,
+                                       "failed to size process attribute list", GetLastError());
+        }
+        attribute_storage.resize(attribute_size);
+        startup_ex.StartupInfo.cb = sizeof(startup_ex);
+        startup_ex.lpAttributeList =
+            reinterpret_cast<LPPROC_THREAD_ATTRIBUTE_LIST>(attribute_storage.data());
+        if (!InitializeProcThreadAttributeList(
+                startup_ex.lpAttributeList, 1, 0, &attribute_size)) {
+            return core::Status::error(core::ErrorCode::ProcessLaunch,
+                                       "failed to initialize process attribute list",
+                                       GetLastError());
+        }
+        attributes_initialized = true;
+        if (!UpdateProcThreadAttribute(
+                startup_ex.lpAttributeList, 0, PROC_THREAD_ATTRIBUTE_HANDLE_LIST,
+                &inherited_handle, sizeof(inherited_handle), nullptr, nullptr)) {
+            const auto error = GetLastError();
+            DeleteProcThreadAttributeList(startup_ex.lpAttributeList);
+            return core::Status::error(core::ErrorCode::ProcessLaunch,
+                                       "failed to configure inherited handle list", error);
+        }
+        startup_info = &startup_ex.StartupInfo;
+        creation_flags |= EXTENDED_STARTUPINFO_PRESENT;
+    }
+
     PROCESS_INFORMATION info{};
     std::vector<char> mutable_command(command.begin(), command.end());
     mutable_command.push_back('\0');
 
     const BOOL created = CreateProcessA(
-        spec.executable.c_str(), mutable_command.data(), nullptr, nullptr, FALSE,
-        CREATE_NO_WINDOW | CREATE_SUSPENDED, nullptr,
-        spec.workspace.empty() ? nullptr : spec.workspace.c_str(), &startup, &info);
+        spec.executable.c_str(), mutable_command.data(), nullptr, nullptr,
+        has_inherited_handle ? TRUE : FALSE, creation_flags, nullptr,
+        spec.workspace.empty() ? nullptr : spec.workspace.c_str(), startup_info, &info);
+    const auto create_error = created ? ERROR_SUCCESS : GetLastError();
+    if (attributes_initialized)
+        DeleteProcThreadAttributeList(startup_ex.lpAttributeList);
     if (!created)
         return core::Status::error(core::ErrorCode::ProcessLaunch,
-                                   "CreateProcess failed", GetLastError());
+                                   "CreateProcess failed", create_error);
 
     HANDLE job = CreateJobObjectA(nullptr, nullptr);
     if (!job) {
@@ -135,6 +199,23 @@ core::Status Process::launch(const ProcessSpec& spec, Process& out)
         return core::Status::error(core::ErrorCode::Unsupported,
                                    "working directory is not supported by this process backend");
 
+    NativeHandle inherited_copy;
+    int inherited_source{-1};
+    if (has_inherited_handle) {
+        if (spec.child_handle < 3
+            || spec.child_handle > static_cast<std::intptr_t>(std::numeric_limits<int>::max())) {
+            return core::Status::error(core::ErrorCode::InvalidArgument,
+                                       "POSIX child descriptor is outside the supported range");
+        }
+        const int source = static_cast<int>(spec.inherited_handle);
+        const int duplicate = ::fcntl(source, F_DUPFD_CLOEXEC, 200);
+        if (duplicate < 0)
+            return core::Status::error(core::ErrorCode::Io,
+                                       "failed to duplicate inherited Worker handle", errno);
+        inherited_copy.reset(duplicate);
+        inherited_source = duplicate;
+    }
+
     std::vector<char*> arguments;
     arguments.reserve(spec.arguments.size() + 2);
     arguments.push_back(const_cast<char*>(spec.executable.c_str()));
@@ -142,31 +223,52 @@ core::Status Process::launch(const ProcessSpec& spec, Process& out)
         arguments.push_back(const_cast<char*>(argument.c_str()));
     arguments.push_back(nullptr);
 
+    posix_spawn_file_actions_t actions;
+    bool actions_initialized{};
+    int action_error{};
+    if (has_inherited_handle) {
+        action_error = posix_spawn_file_actions_init(&actions);
+        actions_initialized = action_error == 0;
+        if (action_error == 0) {
+            action_error = posix_spawn_file_actions_adddup2(
+                &actions, inherited_source, static_cast<int>(spec.child_handle));
+        }
+        if (action_error == 0)
+            action_error = posix_spawn_file_actions_addclose(&actions, inherited_source);
+    }
+
     posix_spawnattr_t attributes;
     const int init_error = posix_spawnattr_init(&attributes);
-    if (init_error != 0)
+    if (init_error != 0) {
+        if (actions_initialized)
+            static_cast<void>(posix_spawn_file_actions_destroy(&actions));
         return core::Status::error(core::ErrorCode::ProcessLaunch,
                                    "posix_spawnattr_init failed", init_error);
+    }
 
     int attribute_error = posix_spawnattr_setpgroup(&attributes, 0);
     if (attribute_error == 0)
         attribute_error = posix_spawnattr_setflags(&attributes, POSIX_SPAWN_SETPGROUP);
 
     pid_t child{-1};
-    int spawn_error = attribute_error;
+    int spawn_error = action_error != 0 ? action_error : attribute_error;
     if (spawn_error == 0) {
-        spawn_error = posix_spawn(&child, spec.executable.c_str(), nullptr, &attributes,
-                                  arguments.data(), environ);
+        spawn_error = posix_spawn(&child, spec.executable.c_str(),
+                                  has_inherited_handle ? &actions : nullptr,
+                                  &attributes, arguments.data(), environ);
     }
     const int destroy_error = posix_spawnattr_destroy(&attributes);
+    const int actions_destroy_error = actions_initialized
+        ? posix_spawn_file_actions_destroy(&actions) : 0;
 
     if (spawn_error != 0)
         return core::Status::error(core::ErrorCode::ProcessLaunch,
                                    "posix_spawn failed", spawn_error);
-    if (destroy_error != 0) {
+    if (destroy_error != 0 || actions_destroy_error != 0) {
         (void)::kill(-child, SIGKILL);
+        const int error = destroy_error != 0 ? destroy_error : actions_destroy_error;
         return core::Status::error(core::ErrorCode::ProcessLaunch,
-                                   "posix_spawnattr_destroy failed", destroy_error);
+                                   "posix_spawn attribute cleanup failed", error);
     }
     process.impl_->pid = child;
 #endif
