@@ -18,6 +18,7 @@ The registration ACK must not activate a transfer merely because its identity an
 - Derive Resource ID and Generation from the lease; derive Worker ID, Generation and Process Instance ID from the current Supervisor Worker session.
 - Allocate a non-zero Supervisor-wide transfer ID that never wraps.
 - Under one per-session transfer mutex, duplicate the sideband transport and retained process handle as a matching process-incarnation pair; process-reap cleanup or restart cannot mix handles from different Worker incarnations.
+- Serialize each Worker's sideband write and corresponding control-channel registration request as one short send operation. This preserves handle/request ordering under concurrent callers without waiting for the ACK while holding the send mutex.
 - Create the registration Envelope first and store its non-zero message ID in the Pending transfer snapshot before sending any native handle.
 - Each Worker launch captures a duplicate of the original OS process handle in its WorkerSession. The send path duplicates that retained process handle under a session mutex, avoiding a PID lookup/reuse race. Windows uses the process handle with PROCESS_DUP_HANDLE; POSIX transfers with SCM_RIGHTS and does not require a target process handle.
 - Only after the sideband send succeeds, enqueue the typed registration request with `AsyncFramedChannel::async_request()`. The request's message ID is the pending request key and its ACK correlation ID must match exactly.
