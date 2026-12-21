@@ -239,6 +239,12 @@ int main(int argc, char** argv)
                 if (!status)
                     return 14;
             }
+#if defined(BAKUON_TEST_EXIT_AFTER_HANDLE_ACK_ON_FIRST_GENERATION)
+            if (generation == 1U) {
+                std::this_thread::sleep_for(std::chrono::milliseconds{1500});
+                return 43;
+            }
+#endif
             continue;
         }
 
