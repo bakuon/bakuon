@@ -4,6 +4,7 @@
 #include <bakuon/platform/endpoint.hpp>
 #include <bakuon/platform/platform.hpp>
 #include <bakuon/platform/process.hpp>
+#include <bakuon/platform/native_handle_sideband.hpp>
 #include <bakuon/process/supervisor.hpp>
 #include <bakuon/process/restart_policy.hpp>
 
@@ -153,6 +154,9 @@ void post_control(const std::shared_ptr<ipc::AsyncSerialExecutor>& executor,
 struct Supervisor::WorkerSession final {
     platform::Process process;
     ipc::LocalChannel server;
+    std::optional<platform::NativeHandleSidebandListener> sideband_listener;
+    std::optional<platform::NativeHandle> sideband_transport;
+    std::string sideband_endpoint;
     std::shared_ptr<ipc::AsyncFramedChannel> channel;
     WorkerInfo info;
     std::string previous_process_instance_id;
@@ -757,6 +761,8 @@ void Supervisor::reconnect_monitor(
                     if (channel)
                         channel->close();
                     session->process = platform::Process{};
+                    session->sideband_transport.reset();
+                    session->sideband_listener.reset();
                     (void)schedule_restart(session, exit_code);
                 }
             }
@@ -788,6 +794,46 @@ void Supervisor::reconnect_monitor(
 
             if (can_launch) {
                 auto spec = session->process_spec;
+                const auto sideband_endpoint = platform::default_endpoint_for_runtime(
+                    state->runtime_id + "-sideband-" + platform::make_process_instance_id());
+                platform::NativeHandleSidebandError sideband_error{};
+                auto sideband_listener = platform::NativeHandleSidebandListener::listen(
+                    sideband_endpoint, sideband_error);
+                if (!sideband_listener) {
+                    (void)invoke_control(executor, [state, session] {
+                        std::lock_guard lock(state->mutex);
+                        const auto worker_it = std::find_if(
+                            state->workers.begin(), state->workers.end(),
+                            [&session](const WorkerInfo& worker) {
+                                return worker.id == session->info.id;
+                            });
+                        if (worker_it != state->workers.end())
+                            (void)transition(*worker_it, WorkerState::Failed);
+                        session->restart_scheduled = false;
+                    });
+                    continue;
+                }
+                const auto sideband_arg = std::find(
+                    spec.arguments.begin(), spec.arguments.end(), "--handle-endpoint");
+                if (sideband_arg == spec.arguments.end()
+                    || std::next(sideband_arg) == spec.arguments.end()) {
+                    (void)invoke_control(executor, [state, session] {
+                        std::lock_guard lock(state->mutex);
+                        const auto worker_it = std::find_if(
+                            state->workers.begin(), state->workers.end(),
+                            [&session](const WorkerInfo& worker) {
+                                return worker.id == session->info.id;
+                            });
+                        if (worker_it != state->workers.end())
+                            (void)transition(*worker_it, WorkerState::Failed);
+                        session->restart_scheduled = false;
+                    });
+                    continue;
+                }
+                *std::next(sideband_arg) = sideband_endpoint;
+                session->sideband_listener = std::move(*sideband_listener);
+                session->sideband_endpoint = sideband_endpoint;
+                session->sideband_transport.reset();
                 const auto generation_arg = std::find(
                     spec.arguments.begin(), spec.arguments.end(), "--generation");
                 if (generation_arg == spec.arguments.end()
@@ -911,6 +957,19 @@ void Supervisor::reconnect_monitor(
                 replacement_process = session->info.process_instance_id.empty();
             }
             if (needs_accept) {
+                if (replacement_process && !session->sideband_transport) {
+                    if (!session->sideband_listener)
+                        continue;
+                    platform::NativeHandleSidebandError sideband_error{};
+                    auto sideband = session->sideband_listener->accept(
+                        sideband_error, kConnectionTimeout);
+                    if (!sideband) {
+                        (void)session->process.terminate();
+                        continue;
+                    }
+                    session->sideband_transport = std::move(*sideband);
+                    session->sideband_listener.reset();
+                }
                 ipc::LocalChannel client;
                 const auto accept_status = session->server.accept(
                     client, kReconnectAcceptPoll);
@@ -982,14 +1041,26 @@ core::Status Supervisor::start(std::string_view worker_executable,
         constexpr std::uint64_t initial_generation = 1;
         const auto endpoint = platform::default_endpoint_for_runtime(
             runtime_id + "-" + worker_id);
+        const auto sideband_endpoint = platform::default_endpoint_for_runtime(
+            runtime_id + "-sideband-" + platform::make_process_instance_id());
 
         status = session->server.listen(endpoint);
         if (!status)
             return fail_start(status);
+        platform::NativeHandleSidebandError sideband_error{};
+        auto sideband_listener = platform::NativeHandleSidebandListener::listen(
+            sideband_endpoint, sideband_error);
+        if (!sideband_listener) {
+            return fail_start(core::Status::error(
+                core::ErrorCode::Internal, platform::to_string(sideband_error)));
+        }
+        session->sideband_listener = std::move(*sideband_listener);
+        session->sideband_endpoint = sideband_endpoint;
 
         const platform::ProcessSpec spec{
             executable,
-            {"--endpoint", endpoint, "--runtime-id", runtime_id,
+            {"--endpoint", endpoint, "--handle-endpoint", sideband_endpoint,
+             "--runtime-id", runtime_id,
              "--worker-id", worker_id, "--generation",
              std::to_string(initial_generation)},
             {}};
@@ -1011,6 +1082,16 @@ core::Status Supervisor::start(std::string_view worker_executable,
             state->workers.push_back(session->info);
             state->used_worker_ids.insert(session->info.id);
         });
+
+        platform::NativeHandleSidebandError accepted_sideband_error{};
+        auto accepted_sideband = session->sideband_listener->accept(
+            accepted_sideband_error, kConnectionTimeout);
+        if (!accepted_sideband) {
+            return fail_start(core::Status::error(
+                core::ErrorCode::Timeout, platform::to_string(accepted_sideband_error)));
+        }
+        session->sideband_transport = std::move(*accepted_sideband);
+        session->sideband_listener.reset();
 
         ipc::LocalChannel client;
         status = session->server.accept(client, kConnectionTimeout);
@@ -1165,8 +1246,9 @@ core::Status Supervisor::add_worker(const WorkerSpec& spec)
         });
     const auto has_reserved_argument = std::any_of(
         spec.arguments.begin(), spec.arguments.end(), [](const std::string& argument) {
-            return argument == "--endpoint" || argument == "--runtime-id"
-                || argument == "--worker-id" || argument == "--generation";
+            return argument == "--endpoint" || argument == "--handle-endpoint"
+                || argument == "--runtime-id" || argument == "--worker-id"
+                || argument == "--generation";
         });
     if (!valid_id || spec.executable.empty() || has_reserved_argument)
         return core::Status::error(core::ErrorCode::InvalidArgument,
@@ -1219,16 +1301,29 @@ core::Status Supervisor::add_worker(const WorkerSpec& spec)
 
     const auto endpoint = platform::default_endpoint_for_runtime(
         platform::make_process_instance_id());
+    const auto sideband_endpoint = platform::default_endpoint_for_runtime(
+        platform::make_process_instance_id() + "-sideband");
     auto status = session->server.listen(endpoint);
     if (!status) {
         rollback();
         return status;
     }
+    platform::NativeHandleSidebandError sideband_error{};
+    auto sideband_listener = platform::NativeHandleSidebandListener::listen(
+        sideband_endpoint, sideband_error);
+    if (!sideband_listener) {
+        rollback();
+        return core::Status::error(core::ErrorCode::Internal,
+                                   platform::to_string(sideband_error));
+    }
+    session->sideband_listener = std::move(*sideband_listener);
+    session->sideband_endpoint = sideband_endpoint;
 
     auto process_spec = platform::ProcessSpec{
         spec.executable, spec.arguments, spec.workspace};
     process_spec.arguments.insert(process_spec.arguments.end(),
-        {"--endpoint", endpoint, "--runtime-id", state_->runtime_id,
+        {"--endpoint", endpoint, "--handle-endpoint", sideband_endpoint,
+         "--runtime-id", state_->runtime_id,
          "--worker-id", spec.id, "--generation", "1"});
     status = platform::Process::launch(process_spec, session->process);
     if (!status) {
@@ -1251,6 +1346,17 @@ core::Status Supervisor::add_worker(const WorkerSpec& spec)
         state->sessions.push_back(session);
         state->workers.push_back(session->info);
     });
+
+    platform::NativeHandleSidebandError accepted_sideband_error{};
+    auto accepted_sideband = session->sideband_listener->accept(
+        accepted_sideband_error, kConnectionTimeout);
+    if (!accepted_sideband) {
+        rollback();
+        return core::Status::error(core::ErrorCode::Timeout,
+                                   platform::to_string(accepted_sideband_error));
+    }
+    session->sideband_transport = std::move(*accepted_sideband);
+    session->sideband_listener.reset();
 
     ipc::LocalChannel client;
     status = session->server.accept(client, kConnectionTimeout);
