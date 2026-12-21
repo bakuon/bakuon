@@ -14,7 +14,7 @@ The registration ACK must not activate a transfer merely because its identity an
 ## Decision
 
 - Expose `Supervisor::send_native_handle()` as the single orchestration entry point.
-- Require a live `ResourceLease` containing Export permission, a valid source NativeHandle, non-zero handle kind/access mask, and a currently Ready authenticated Worker.
+- Require a live Export `ResourceLease` issued by this Supervisor's own ResourceRegistry, a valid source NativeHandle, non-zero handle kind/access mask, and a currently Ready authenticated Worker. A foreign registry's lease is rejected even if its Resource ID/Generation numerically collides.
 - Derive Resource ID and Generation from the lease; derive Worker ID, Generation and Process Instance ID from the current Supervisor Worker session.
 - Allocate a non-zero Supervisor-wide transfer ID that never wraps.
 - Under one per-session transfer mutex, duplicate the sideband transport and retained process handle as a matching process-incarnation pair; process-reap cleanup or restart cannot mix handles from different Worker incarnations.
@@ -32,7 +32,7 @@ The registration result enum values use a `REGISTER_RESULT_` prefix. The generic
 
 ## Validation
 
-- Unit tests verify the transfer registry retains the expected registration request message ID.
+- Unit tests verify the transfer registry retains the expected registration request message ID. The multiprocess integration test also rejects Read-only leases and Export leases issued by a separate ResourceRegistry with the same Resource ID/Generation.
 - A true Supervisor/Worker multiprocess integration test exports a pipe handle, waits for the exact registration ACK to activate the transfer, then verifies confirmed-reap cleanup.
 - Linux GCC, Linux Clang, Windows MSVC and macOS Apple Clang CI remain required.
 - Cooperative public revoke orchestration, revocation multiprocess tests, and the complete P0.6e crash/stress acceptance matrix remain follow-up work.
