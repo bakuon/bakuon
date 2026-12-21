@@ -65,6 +65,7 @@ int main()
         registry, acknowledgement);
     CHECK(status);
     CHECK(acknowledgement.has_native_handle_revoke_ack());
+    CHECK(acknowledgement.source_instance_id() == "worker-instance-7");
     CHECK(acknowledgement.correlation_id() == request.message_id());
     CHECK(acknowledgement.native_handle_revoke_ack().result()
           == protocol::v1::NativeHandleRevokeAck::IN_USE);
@@ -176,6 +177,7 @@ int main()
         acknowledgement);
     CHECK(status);
     CHECK(acknowledgement.has_native_handle_register_ack());
+    CHECK(acknowledgement.source_instance_id() == "worker-instance-7");
     CHECK(acknowledgement.correlation_id() == registration_request.message_id());
     CHECK(acknowledgement.native_handle_register_ack().result()
           == protocol::v1::NativeHandleRegisterAck::REGISTERED);
