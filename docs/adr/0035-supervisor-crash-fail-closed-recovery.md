@@ -66,6 +66,16 @@ A replacement Supervisor must not interpret a stale PID, a disconnected IPC chan
 - Unregistered POSIX shared-memory objects can leak rather than risk unsafe deletion.
 - Native Handle transfers are never restored after Supervisor crash.
 
+## Implementation Notes (2026-12-22)
+
+- `ProcessLivenessToken` now creates a unique per-Worker token file before launch. POSIX holds an exclusive `flock` lock on a close-on-exec descriptor; Windows opens the token file with share mode zero and an inheritable handle.
+- `Process::launch` explicitly inherits only the designated token handle. POSIX maps it to a reserved child descriptor using `posix_spawn_file_actions_adddup2`; Windows uses `PROC_THREAD_ATTRIBUTE_HANDLE_LIST` with `STARTUPINFOEX`. The Supervisor closes its copy after a successful launch.
+- Worker startup adopts the inherited handle and marks it close-on-exec/non-inheritable so unrelated descendants cannot extend the token lifetime. The handle remains owned by the Worker until process exit.
+- `ProcessLivenessToken::probe` distinguishes a held token from an unlocked token without treating IPC state as evidence. A held token is only a liveness signal; recovery must still verify the recorded process incarnation and use the platform-specific termination proof before cleanup.
+- Initial launch, dynamic Worker addition and replacement Worker launch all create a fresh token. A unit test covers normal exit and forced termination releasing the inherited token on each CI platform.
+
+This slice does **not** yet persist token names into `RecoveryManifest`, wire `RuntimeLock` and manifest loading into Supervisor startup, implement parent-death watchdog behavior, or perform process termination/recovery and shared-memory cleanup. Those remain subsequent P0.6e work.
+
 ## Validation
 
 - Unit tests cover manifest encoding/decoding, bounds, checksum, duplicate records, atomic replacement and corrupt/truncated input.
