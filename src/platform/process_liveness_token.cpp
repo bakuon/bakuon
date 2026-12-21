@@ -167,7 +167,7 @@ core::Status ProcessLivenessToken::probe(std::string_view name, bool& held)
     }
     static_cast<void>(CloseHandle(handle));
 #else
-    const int descriptor = ::open(path.c_str(), O_RDWR | O_CLOEXEC | O_NOFOLLOW);
+    const int descriptor = ::open(path.c_str(), O_RDWR | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK);
     if (descriptor < 0) {
         if (errno == ENOENT)
             return core::Status::error(core::ErrorCode::NotFound,
