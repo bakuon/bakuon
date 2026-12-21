@@ -238,6 +238,14 @@ if(BAKUON_BUILD_TESTS)
     target_link_libraries(bakuon_test_ambiguous_handle_worker
                           PRIVATE bakuon::ipc bakuon::warnings)
 
+    add_executable(bakuon_test_consumer_crash_worker apps/worker/main.cpp)
+    target_compile_definitions(
+        bakuon_test_consumer_crash_worker
+        PRIVATE BAKUON_TEST_EXIT_AFTER_HANDLE_ACK_ON_FIRST_GENERATION=1
+    )
+    target_link_libraries(bakuon_test_consumer_crash_worker
+                          PRIVATE bakuon::ipc bakuon::warnings)
+
     add_executable(bakuon-shared-memory-integration
                    tests/integration/test_shared_memory_segment.cpp)
     target_link_libraries(
@@ -338,6 +346,26 @@ if(BAKUON_BUILD_TESTS)
     )
     set_tests_properties(
         bakuon.supervisor.ambiguous_handle_transfer.integration
+        PROPERTIES TIMEOUT 30
+    )
+
+    add_executable(bakuon-supervisor-consumer-crash-recovery-integration
+                   tests/integration/test_supervisor_consumer_crash_recovery.cpp)
+    target_link_libraries(
+        bakuon-supervisor-consumer-crash-recovery-integration
+        PRIVATE bakuon::supervisor bakuon::platform bakuon::resource bakuon::warnings
+    )
+    add_dependencies(
+        bakuon-supervisor-consumer-crash-recovery-integration
+        bakuon_test_consumer_crash_worker
+    )
+    add_test(
+        NAME bakuon.supervisor.consumer_crash_recovery.integration
+        COMMAND bakuon-supervisor-consumer-crash-recovery-integration
+                $<TARGET_FILE:bakuon_test_consumer_crash_worker>
+    )
+    set_tests_properties(
+        bakuon.supervisor.consumer_crash_recovery.integration
         PROPERTIES TIMEOUT 30
     )
 
