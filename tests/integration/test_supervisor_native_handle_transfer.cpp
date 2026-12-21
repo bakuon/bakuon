@@ -82,6 +82,28 @@ int main(int argc, char** argv)
         return fail("could not create and publish the exportable resource");
     }
 
+    bakuon::resource::ResourceRegistry foreign_resources;
+    const auto foreign_resource_id = foreign_resources.create(
+        {bakuon::resource::ResourceKind::CpuBuffer, 1U, 0U, 64U,
+         worker->process_instance_id, "foreign-native-handle-resource"},
+        resource_error);
+    if (!foreign_resource_id
+        || !foreign_resources.publish(
+            *foreign_resource_id, worker->process_instance_id, resource_error)) {
+        (void)supervisor.stop();
+        return fail("could not create the foreign registry resource");
+    }
+    auto foreign_lease = foreign_resources.acquire(
+        *foreign_resource_id, worker->process_instance_id,
+        bakuon::resource::Permission::Export, resource_error);
+    bakuon::platform::NativeHandleTransferIdentity foreign_identity;
+    if (!foreign_lease
+        || supervisor.send_native_handle(
+            worker->id, *foreign_lease, source, 1U, 1U, foreign_identity, 1s)) {
+        (void)supervisor.stop();
+        return fail("Supervisor accepted an Export lease from another registry");
+    }
+
     auto read_only_lease = resources.acquire(
         *resource_id, worker->process_instance_id,
         bakuon::resource::Permission::Read, resource_error);
