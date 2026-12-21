@@ -217,7 +217,7 @@ int main(int argc, char** argv)
         std::array<std::array<bakuon::platform::NativeHandleTransferIdentity,
                               kConsumerCount>, kOwnerCount> identities{};
         std::array<std::future<std::pair<bakuon::core::Status,
-                                         bakuon::platform::NativeHandleTransferIdentity>,
+                                         bakuon::platform::NativeHandleTransferIdentity>>,
                              kOwnerCount * kConsumerCount> send_jobs{};
 
         std::size_t job_index{};
@@ -271,7 +271,7 @@ int main(int argc, char** argv)
         }
 
         std::array<std::future<std::pair<bakuon::core::Status,
-                                         bakuon::supervisor::NativeHandleRevokeResult>,
+                                         bakuon::supervisor::NativeHandleRevokeResult>>,
                              kOwnerCount * kConsumerCount> revoke_jobs{};
         job_index = 0U;
         for (std::size_t owner_index = 0; owner_index < kOwnerCount; ++owner_index) {
