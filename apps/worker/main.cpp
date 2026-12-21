@@ -225,6 +225,10 @@ int main(int argc, char** argv)
                 acknowledgement);
             if (!status)
                 return 13;
+#if defined(BAKUON_TEST_EXIT_AFTER_HANDLE_IMPORT_ON_FIRST_GENERATION)
+            if (generation == 1U)
+                return 42;
+#endif
             status = channel.send(acknowledgement);
             if (!status) {
                 status = reconnect_channel(
