@@ -149,6 +149,7 @@ int main(int argc, char** argv)
         std::cerr << bakuon::platform::to_string(sideband_error) << '\n';
         return 12;
     }
+    (void)sideband_transport;
 
     bakuon::ipc::LocalChannel channel;
     bakuon::platform::NativeHandleRegistry native_handle_registry;
