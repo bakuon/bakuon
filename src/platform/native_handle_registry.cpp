@@ -231,6 +231,43 @@ std::optional<NativeHandleTransferIdentity> NativeHandleRegistry::receive_and_re
     return identity;
 }
 
+
+std::optional<NativeHandleTransferIdentity> NativeHandleRegistry::receive_and_register(
+    const NativeHandle& transport,
+    std::string_view process_instance_id,
+    const HandleTransferMetadata& expected_metadata,
+    NativeHandleRegistryError& error)
+{
+    error = NativeHandleRegistryError::None;
+    if (process_instance_id.empty()
+        || process_instance_id.find('\0') != std::string_view::npos) {
+        error = NativeHandleRegistryError::InvalidIdentity;
+        return std::nullopt;
+    }
+
+    HandleBrokerError broker_error{};
+    auto received = HandleBroker::receive(transport, broker_error);
+    if (!received) {
+        error = broker_error == HandleBrokerError::InvalidMetadata
+            ? NativeHandleRegistryError::InvalidMetadata
+            : NativeHandleRegistryError::InvalidHandle;
+        return std::nullopt;
+    }
+
+    const auto& metadata = received->metadata;
+    if (!same_metadata(metadata, expected_metadata)) {
+        error = NativeHandleRegistryError::InvalidMetadata;
+        return std::nullopt;
+    }
+
+    NativeHandleTransferIdentity identity{
+        metadata.resource_id, metadata.generation,
+        std::string{process_instance_id}, metadata.transfer_id};
+    if (!register_handle(identity, metadata, std::move(received->handle), error))
+        return std::nullopt;
+    return identity;
+}
+
 std::optional<NativeHandleBorrow> NativeHandleRegistry::acquire(
     const NativeHandleTransferIdentity& identity,
     NativeHandleRegistryError& error) const
