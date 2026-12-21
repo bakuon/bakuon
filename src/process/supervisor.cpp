@@ -1048,7 +1048,12 @@ void Supervisor::reconnect_monitor(
                 replacement_process = session->info.process_instance_id.empty();
             }
             if (needs_accept) {
-                if (replacement_process && !session->sideband_transport) {
+                bool has_sideband_transport{};
+                {
+                    std::lock_guard sideband_lock(session->sideband_mutex);
+                    has_sideband_transport = session->sideband_transport.has_value();
+                }
+                if (replacement_process && !has_sideband_transport) {
                     if (!session->sideband_listener)
                         continue;
                     platform::NativeHandleSidebandError sideband_error{};
