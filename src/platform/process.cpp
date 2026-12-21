@@ -203,6 +203,7 @@ core::Status Process::launch(const ProcessSpec& spec, Process& out)
 
     NativeHandle inherited_copy;
     int inherited_source{-1};
+    int inherited_original{-1};
     if (has_inherited_handle) {
         if (spec.child_handle < 3
             || spec.child_handle > static_cast<std::intptr_t>(std::numeric_limits<int>::max())) {
@@ -210,6 +211,7 @@ core::Status Process::launch(const ProcessSpec& spec, Process& out)
                                        "POSIX child descriptor is outside the supported range");
         }
         const int source = static_cast<int>(spec.inherited_handle);
+        inherited_original = source;
         const int duplicate = ::fcntl(source, F_DUPFD_CLOEXEC, 200);
         if (duplicate < 0)
             return core::Status::error(core::ErrorCode::Io,
@@ -237,8 +239,10 @@ core::Status Process::launch(const ProcessSpec& spec, Process& out)
         }
         if (action_error == 0)
             action_error = posix_spawn_file_actions_addclose(&actions, inherited_source);
-        if (action_error == 0 && source != static_cast<int>(spec.child_handle))
-            action_error = posix_spawn_file_actions_addclose(&actions, source);
+        if (action_error == 0
+            && inherited_original != static_cast<int>(spec.child_handle)) {
+            action_error = posix_spawn_file_actions_addclose(&actions, inherited_original);
+        }
     }
 
     posix_spawnattr_t attributes;
