@@ -15,7 +15,7 @@ The registration ACK must not activate a transfer merely because its identity an
 
 - Expose `Supervisor::send_native_handle()` as the single orchestration entry point.
 - Require a live `ResourceLease` containing Export permission, a valid source NativeHandle, non-zero handle kind/access mask, and a currently Ready authenticated Worker.
-- Derive Resource ID and Generation from the lease; derive Worker ID, Generation, Process Instance ID and PID from the current Supervisor Worker session.
+- Derive Resource ID and Generation from the lease; derive Worker ID, Generation and Process Instance ID from the current Supervisor Worker session.
 - Allocate a non-zero Supervisor-wide transfer ID that never wraps.
 - Duplicate the session sideband transport under its session mutex so a concurrent process-reap cleanup cannot invalidate the in-flight send descriptor.
 - Create the registration Envelope first and store its non-zero message ID in the Pending transfer snapshot before sending any native handle.
