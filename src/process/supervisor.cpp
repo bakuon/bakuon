@@ -2583,6 +2583,7 @@ core::Status Supervisor::send_native_handle(
                                        to_string(transfer_error));
         }
     }
+    transfer_identity = identity;
 
     const auto receipt = platform::HandleBroker::send_tracked(
         sideband_transport, source, target_process, metadata, broker_error);
