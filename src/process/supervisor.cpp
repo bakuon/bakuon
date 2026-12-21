@@ -5,6 +5,7 @@
 #include <bakuon/platform/platform.hpp>
 #include <bakuon/platform/process.hpp>
 #include <bakuon/platform/native_handle_sideband.hpp>
+#include <bakuon/platform/handle_broker.hpp>
 #include <bakuon/process/supervisor.hpp>
 #include <bakuon/process/restart_policy.hpp>
 
@@ -183,6 +184,8 @@ void post_control(const std::shared_ptr<ipc::AsyncSerialExecutor>& executor,
         || pending->worker_id != worker.id
         || pending->worker_generation != worker.generation
         || pending->state != NativeHandleTransferState::Pending
+        || pending->expected_request_message_id == 0U
+        || acknowledgement.correlation_id() != pending->expected_request_message_id
         || pending->metadata.resource_id != metadata.resource_id
         || pending->metadata.generation != metadata.generation
         || pending->metadata.handle_kind != metadata.handle_kind
@@ -192,13 +195,13 @@ void post_control(const std::shared_ptr<ipc::AsyncSerialExecutor>& executor,
     }
 
     NativeHandleTransferError error{};
-    if (body.result() == protocol::v1::NativeHandleRegisterAck::REGISTERED)
+    if (body.result() == protocol::v1::NativeHandleRegisterAck::REGISTER_RESULT_REGISTERED)
         return transfers.activate(identity, error);
 
-    if (body.result() == protocol::v1::NativeHandleRegisterAck::INVALID_IDENTITY
-        || body.result() == protocol::v1::NativeHandleRegisterAck::INVALID_METADATA
-        || body.result() == protocol::v1::NativeHandleRegisterAck::RECEIVE_FAILED
-        || body.result() == protocol::v1::NativeHandleRegisterAck::DUPLICATE_TRANSFER) {
+    if (body.result() == protocol::v1::NativeHandleRegisterAck::REGISTER_RESULT_INVALID_IDENTITY
+        || body.result() == protocol::v1::NativeHandleRegisterAck::REGISTER_RESULT_INVALID_METADATA
+        || body.result() == protocol::v1::NativeHandleRegisterAck::REGISTER_RESULT_RECEIVE_FAILED
+        || body.result() == protocol::v1::NativeHandleRegisterAck::REGISTER_RESULT_DUPLICATE_TRANSFER) {
         return transfers.cancel(identity, error);
     }
     return false;
@@ -211,6 +214,7 @@ struct Supervisor::WorkerSession final {
     ipc::LocalChannel server;
     std::optional<platform::NativeHandleSidebandListener> sideband_listener;
     std::optional<platform::NativeHandle> sideband_transport;
+    std::mutex sideband_mutex;
     std::string sideband_endpoint;
     std::shared_ptr<ipc::AsyncFramedChannel> channel;
     WorkerInfo info;
@@ -260,6 +264,7 @@ struct Supervisor::SharedState final {
     std::vector<WorkerInfo> workers;
     resource::ResourceRegistry resource_registry;
     NativeHandleTransferRegistry native_handle_transfers;
+    std::atomic<std::uint64_t> next_transfer_id{1U};
     std::unordered_set<std::string> used_worker_ids;
     std::unordered_map<std::string, std::shared_ptr<BufferPoolSession>> buffer_pool_sessions;
     std::unordered_map<std::string, std::shared_ptr<MpscEventQueueSession>> mpsc_event_queue_sessions;
@@ -826,7 +831,10 @@ void Supervisor::reconnect_monitor(
                     if (channel)
                         channel->close();
                     session->process = platform::Process{};
+                    {
+                    std::lock_guard sideband_lock(session->sideband_mutex);
                     session->sideband_transport.reset();
+                }
                     session->sideband_listener.reset();
                     (void)schedule_restart(session, exit_code);
                 }
@@ -898,7 +906,10 @@ void Supervisor::reconnect_monitor(
                 *std::next(sideband_arg) = sideband_endpoint;
                 session->sideband_listener = std::move(*sideband_listener);
                 session->sideband_endpoint = sideband_endpoint;
-                session->sideband_transport.reset();
+                {
+                    std::lock_guard sideband_lock(session->sideband_mutex);
+                    session->sideband_transport.reset();
+                }
                 const auto generation_arg = std::find(
                     spec.arguments.begin(), spec.arguments.end(), "--generation");
                 if (generation_arg == spec.arguments.end()
@@ -1156,7 +1167,10 @@ core::Status Supervisor::start(std::string_view worker_executable,
             return fail_start(core::Status::error(
                 core::ErrorCode::Timeout, platform::to_string(accepted_sideband_error)));
         }
+        {
+        std::lock_guard sideband_lock(session->sideband_mutex);
         session->sideband_transport = std::move(*accepted_sideband);
+    }
         session->sideband_listener.reset();
 
         ipc::LocalChannel client;
@@ -1431,7 +1445,10 @@ core::Status Supervisor::add_worker(const WorkerSpec& spec)
         return core::Status::error(core::ErrorCode::Timeout,
                                    platform::to_string(accepted_sideband_error));
     }
-    session->sideband_transport = std::move(*accepted_sideband);
+    {
+        std::lock_guard sideband_lock(session->sideband_mutex);
+        session->sideband_transport = std::move(*accepted_sideband);
+    }
     session->sideband_listener.reset();
 
     ipc::LocalChannel client;
@@ -2370,6 +2387,153 @@ core::Status Supervisor::stop()
 NativeHandleTransferRegistry& Supervisor::native_handle_transfers() noexcept
 {
     return state_->native_handle_transfers;
+}
+
+core::Status Supervisor::send_native_handle(
+    std::string_view worker_id,
+    const resource::ResourceLease& export_lease,
+    const platform::NativeHandle& source,
+    std::uint32_t handle_kind,
+    std::uint32_t access_mask,
+    platform::NativeHandleTransferIdentity& transfer_identity,
+    std::chrono::milliseconds acknowledgement_timeout)
+{
+    if (worker_id.empty() || !source.valid() || handle_kind == 0U
+        || access_mask == 0U || acknowledgement_timeout.count() <= 0) {
+        return core::Status::error(core::ErrorCode::InvalidArgument,
+                                   "native handle transfer arguments are invalid");
+    }
+    if (!export_lease
+        || !resource::contains_permissions(export_lease.permissions(),
+                                            resource::Permission::Export)
+        || !export_lease.resource_id().valid()) {
+        return core::Status::error(core::ErrorCode::PermissionDenied,
+                                   "native handle transfer requires a live Export lease");
+    }
+
+    std::shared_ptr<WorkerSession> session;
+    WorkerInfo worker_identity;
+    std::string runtime_id;
+    std::string supervisor_id;
+    std::uint64_t transfer_id{};
+    {
+        std::lock_guard lock(state_->mutex);
+        if (!state_->running)
+            return core::Status::error(core::ErrorCode::Cancelled,
+                                       "native handle transfer requires a running Supervisor");
+        const auto worker = std::find_if(state_->workers.begin(), state_->workers.end(),
+            [worker_id](const WorkerInfo& item) {
+                return item.id == worker_id && item.state == WorkerState::Ready
+                    && item.ready && !item.process_instance_id.empty();
+            });
+        if (worker == state_->workers.end())
+            return core::Status::error(core::ErrorCode::NotFound,
+                                       "target Worker is not Ready");
+        const auto found_session = std::find_if(
+            state_->sessions.begin(), state_->sessions.end(),
+            [&worker](const auto& item) {
+                return item->info.id == worker->id
+                    && item->info.generation == worker->generation
+                    && item->info.process_instance_id == worker->process_instance_id
+                    && !item->process_reaped && item->channel && item->channel->is_open();
+            });
+        if (found_session == state_->sessions.end())
+            return core::Status::error(core::ErrorCode::NotFound,
+                                       "target Worker session is not connected");
+        session = *found_session;
+        worker_identity = *worker;
+        runtime_id = state_->runtime_id;
+        supervisor_id = state_->supervisor_process_id;
+
+        auto next = state_->next_transfer_id.load(std::memory_order_relaxed);
+        while (next != 0U && next != std::numeric_limits<std::uint64_t>::max()) {
+            if (state_->next_transfer_id.compare_exchange_weak(
+                    next, next + 1U, std::memory_order_relaxed)) {
+                transfer_id = next;
+                break;
+            }
+        }
+    }
+    if (transfer_id == 0U)
+        return core::Status::error(core::ErrorCode::Backpressure,
+                                   "native handle transfer ID space is exhausted");
+
+    platform::NativeHandle sideband_transport;
+    platform::HandleBrokerError broker_error{};
+    {
+        std::lock_guard sideband_lock(session->sideband_mutex);
+        if (!session->sideband_transport || !session->sideband_transport->valid())
+            return core::Status::error(core::ErrorCode::NotFound,
+                                       "Worker sideband transport is unavailable");
+        sideband_transport = platform::HandleBroker::duplicate(
+            *session->sideband_transport, broker_error);
+    }
+    if (!sideband_transport.valid())
+        return core::Status::error(core::ErrorCode::Io,
+                                   platform::to_string(broker_error));
+
+    const auto resource_id = export_lease.resource_id();
+    const platform::NativeHandleTransferIdentity identity{
+        resource_id.value, resource_id.generation,
+        worker_identity.process_instance_id, transfer_id};
+    const platform::HandleTransferMetadata metadata{
+        resource_id.value, resource_id.generation, handle_kind, access_mask, transfer_id};
+
+    auto request = ipc::make_envelope();
+    request.set_runtime_instance_id(runtime_id);
+    request.set_source_instance_id(supervisor_id);
+    request.set_target_instance_id(worker_identity.process_instance_id);
+    request.set_worker_id(worker_identity.id);
+    request.set_worker_generation(worker_identity.generation);
+    auto* body = request.mutable_native_handle_register_request();
+    body->mutable_identity()->set_resource_id(identity.resource_id);
+    body->mutable_identity()->set_generation(identity.generation);
+    body->mutable_identity()->set_process_instance_id(identity.process_instance_id);
+    body->mutable_identity()->set_transfer_id(identity.transfer_id);
+    body->set_handle_kind(metadata.handle_kind);
+    body->set_access_mask(metadata.access_mask);
+
+    NativeHandleTransferError transfer_error{};
+    if (!state_->native_handle_transfers.begin(
+            identity, metadata, worker_identity.id, worker_identity.generation,
+            transfer_error, request.message_id())) {
+        return core::Status::error(core::ErrorCode::AlreadyExists,
+                                   to_string(transfer_error));
+    }
+
+    const auto receipt = platform::HandleBroker::send_tracked_to_process(
+        sideband_transport, source, worker_identity.pid, metadata, broker_error);
+    if (!receipt) {
+        static_cast<void>(state_->native_handle_transfers.cancel(identity, transfer_error));
+        return core::Status::error(core::ErrorCode::Io,
+                                   platform::to_string(broker_error));
+    }
+
+    const auto weak_state = std::weak_ptr<SharedState>{state_};
+    const auto send_status = session->channel->async_request(
+        request, acknowledgement_timeout,
+        [weak_state, identity, worker_identity, runtime_id, supervisor_id](
+            core::Status result, protocol::v1::Envelope acknowledgement) mutable {
+            const auto callback_state = weak_state.lock();
+            if (!callback_state)
+                return;
+            if (result && consume_native_handle_registration_ack(
+                    callback_state->native_handle_transfers, acknowledgement,
+                    runtime_id, supervisor_id, worker_identity)) {
+                return;
+            }
+            NativeHandleTransferError error{};
+            static_cast<void>(callback_state->native_handle_transfers.mark_unknown(
+                identity, error));
+        });
+    if (!send_status) {
+        NativeHandleTransferError error{};
+        static_cast<void>(state_->native_handle_transfers.mark_unknown(identity, error));
+        return send_status;
+    }
+
+    transfer_identity = identity;
+    return core::Status::ok();
 }
 
 } // namespace bakuon::supervisor
