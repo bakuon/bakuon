@@ -10,7 +10,7 @@ namespace bakuon::platform {
 class RuntimeLock final
 {
 public:
-    RuntimeLock() noexcept = default;
+    RuntimeLock() noexcept;
     ~RuntimeLock();
 
     RuntimeLock(const RuntimeLock&) = delete;
