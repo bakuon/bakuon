@@ -21,6 +21,8 @@ message Envelope {
     Heartbeat heartbeat = 24;
     NativeHandleRevokeRequest native_handle_revoke_request = 25;
     NativeHandleRevokeAck native_handle_revoke_ack = 26;
+    NativeHandleRegisterRequest native_handle_register_request = 27;
+    NativeHandleRegisterAck native_handle_register_ack = 28;
   }
 }
 message Handshake {
@@ -72,6 +74,27 @@ message NativeHandleRevokeAck {
     NOT_FOUND = 3;
     INVALID_IDENTITY = 4;
     INVALID_METADATA = 5;
+  }
+  NativeHandleTransferIdentity identity = 1;
+  uint32 handle_kind = 2;
+  uint32 access_mask = 3;
+  Result result = 4;
+  string detail = 5;
+}
+
+message NativeHandleRegisterRequest {
+  NativeHandleTransferIdentity identity = 1;
+  uint32 handle_kind = 2;
+  uint32 access_mask = 3;
+}
+message NativeHandleRegisterAck {
+  enum Result {
+    RESULT_UNSPECIFIED = 0;
+    REGISTERED = 1;
+    INVALID_IDENTITY = 2;
+    INVALID_METADATA = 3;
+    RECEIVE_FAILED = 4;
+    DUPLICATE_TRANSFER = 5;
   }
   NativeHandleTransferIdentity identity = 1;
   uint32 handle_kind = 2;
