@@ -65,6 +65,7 @@ add_library(
     src/platform/endpoint.cpp
     src/platform/platform.cpp
     src/platform/process.cpp
+    src/platform/process_liveness_token.cpp
     src/platform/runtime_lock.cpp
     src/platform/native_handle.cpp
     src/platform/handle_broker.cpp
@@ -162,6 +163,11 @@ if(BAKUON_BUILD_TESTS)
     target_link_libraries(bakuon-process-identity-tests PRIVATE bakuon::platform bakuon::warnings)
     add_test(NAME bakuon.platform.process_identity COMMAND bakuon-process-identity-tests)
     set_tests_properties(bakuon.platform.process_identity PROPERTIES TIMEOUT 10)
+
+    add_executable(bakuon-process-liveness-token-tests tests/unit/test_process_liveness_token.cpp)
+    target_link_libraries(bakuon-process-liveness-token-tests PRIVATE bakuon::platform bakuon::warnings)
+    add_test(NAME bakuon.platform.process_liveness_token COMMAND bakuon-process-liveness-token-tests)
+    set_tests_properties(bakuon.platform.process_liveness_token PROPERTIES TIMEOUT 15)
 
     add_executable(bakuon-runtime-lock-tests tests/unit/test_runtime_lock.cpp)
     target_link_libraries(bakuon-runtime-lock-tests PRIVATE bakuon::platform bakuon::warnings)
