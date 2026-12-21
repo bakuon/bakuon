@@ -188,7 +188,7 @@ bool NativeHandleTransferRegistry::activate(
         error = NativeHandleTransferError::InvalidState;
         return false;
     }
-    found->second.state = NativeHandleTransferState::Active;
+    found->second.snapshot.state = NativeHandleTransferState::Active;
     return true;
 }
 
@@ -211,11 +211,12 @@ bool NativeHandleTransferRegistry::cancel(
         error = NativeHandleTransferError::NotFound;
         return false;
     }
-    if (found->second.state != NativeHandleTransferState::Pending) {
+    if (found->second.snapshot.state != NativeHandleTransferState::Pending) {
         error = NativeHandleTransferError::InvalidState;
         return false;
     }
-    found->second.state = NativeHandleTransferState::Failed;
+    found->second.snapshot.state = NativeHandleTransferState::Failed;
+    found->second.retained_lease.reset();
     return true;
 }
 
@@ -238,14 +239,14 @@ bool NativeHandleTransferRegistry::begin_revoke(
         error = NativeHandleTransferError::NotFound;
         return false;
     }
-    const auto state = found->second.state;
+    const auto state = found->second.snapshot.state;
     if (state != NativeHandleTransferState::Active
         && state != NativeHandleTransferState::Revoking
         && state != NativeHandleTransferState::Unknown) {
         error = NativeHandleTransferError::InvalidState;
         return false;
     }
-    found->second.state = NativeHandleTransferState::Revoking;
+    found->second.snapshot.state = NativeHandleTransferState::Revoking;
     return true;
 }
 
@@ -269,24 +270,26 @@ bool NativeHandleTransferRegistry::complete_revoke(
         error = NativeHandleTransferError::NotFound;
         return false;
     }
-    if (found->second.state != NativeHandleTransferState::Revoking) {
+    if (found->second.snapshot.state != NativeHandleTransferState::Revoking) {
         error = NativeHandleTransferError::InvalidState;
         return false;
     }
     switch (result) {
     case NativeHandleRevokeResult::Released:
-        found->second.state = NativeHandleTransferState::Revoked;
+        found->second.snapshot.state = NativeHandleTransferState::Revoked;
+        found->second.retained_lease.reset();
         return true;
     case NativeHandleRevokeResult::InUse:
-        found->second.state = NativeHandleTransferState::Revoking;
+        found->second.snapshot.state = NativeHandleTransferState::Revoking;
         return true;
     case NativeHandleRevokeResult::NotFound:
-        found->second.state = NativeHandleTransferState::NotFound;
+        found->second.snapshot.state = NativeHandleTransferState::NotFound;
+        found->second.retained_lease.reset();
         return true;
     case NativeHandleRevokeResult::InvalidIdentity:
     case NativeHandleRevokeResult::InvalidMetadata:
     case NativeHandleRevokeResult::Unknown:
-        found->second.state = NativeHandleTransferState::Unknown;
+        found->second.snapshot.state = NativeHandleTransferState::Unknown;
         return true;
     }
     error = NativeHandleTransferError::InvalidState;
@@ -312,11 +315,11 @@ bool NativeHandleTransferRegistry::mark_unknown(
         error = NativeHandleTransferError::NotFound;
         return false;
     }
-    if (terminal(found->second.state)) {
+    if (terminal(found->second.snapshot.state)) {
         error = NativeHandleTransferError::InvalidState;
         return false;
     }
-    found->second.state = NativeHandleTransferState::Unknown;
+    found->second.snapshot.state = NativeHandleTransferState::Unknown;
     return true;
 }
 
@@ -331,8 +334,9 @@ NativeHandleTransferRecoveryReport NativeHandleTransferRegistry::process_exited(
     for (auto& [key, record] : impl_->records) {
         static_cast<void>(key);
         if (record.snapshot.identity.process_instance_id == process_instance_id
-            && !terminal(record.state)) {
-            record.state = NativeHandleTransferState::ProcessExited;
+            && !terminal(record.snapshot.state)) {
+            record.snapshot.state = NativeHandleTransferState::ProcessExited;
+            record.retained_lease.reset();
             ++report.marked_process_exited;
         }
     }
