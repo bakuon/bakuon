@@ -2407,7 +2407,7 @@ core::Status Supervisor::send_native_handle(
         || !resource::contains_permissions(export_lease.permissions(),
                                             resource::Permission::Export)
         || !export_lease.resource_id().valid()) {
-        return core::Status::error(core::ErrorCode::PermissionDenied,
+        return core::Status::error(core::ErrorCode::InvalidArgument,
                                    "native handle transfer requires a live Export lease");
     }
 
