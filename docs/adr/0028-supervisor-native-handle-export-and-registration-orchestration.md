@@ -24,7 +24,7 @@ The registration ACK must not activate a transfer merely because its identity an
 - Only after the sideband send succeeds, enqueue the typed registration request with `AsyncFramedChannel::async_request()`. The request's message ID is the pending request key and its ACK correlation ID must match exactly.
 - Activate only after validating the correlated ACK against Runtime ID, Supervisor Process Instance ID, Worker Process Instance ID, Worker ID/Generation, Resource ID/Generation, Transfer ID, Handle Kind and Access Mask.
 - A typed receiver rejection marks the pending record Failed. A timeout, disconnect, malformed ACK or send ambiguity marks it Unknown; it is not reported as success.
-- The transfer registry retains a duplicate Export ResourceLease while the transfer is Pending, Active, Revoking or Unknown. It releases that lease only after a typed terminal failure/release or confirmed target-process reap, so caller release cannot invalidate a resource still referenced by the receiver.
+- The transfer registry retains a duplicate Export ResourceLease attributed to the Supervisor Process Instance ID while the transfer is Pending, Active, Revoking or Unknown. It releases that lease only after a typed terminal failure/release or confirmed target-process reap. This prevents caller release or owner-process recovery from invalidating a resource still referenced by a live receiver.
 - A sideband send failure before the registration request is queued cancels the Pending record.
 - Confirmed process wait/reap remains the fallback cleanup for all non-terminal transfers owned by that exact Process Instance ID.
 
