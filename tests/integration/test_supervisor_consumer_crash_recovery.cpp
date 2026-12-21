@@ -176,6 +176,14 @@ int main(int argc, char** argv)
         return fail("confirmed Owner reap did not retire the Owner-owned resource");
     }
 
+    auto rejected_lease = resources.acquire(
+        *resource_id, exporter_instance_id,
+        bakuon::resource::Permission::Export, resource_error);
+    if (rejected_lease || resource_error != bakuon::resource::ResourceError::Retiring) {
+        (void)supervisor.stop();
+        return fail("Owner-dead Retiring resource admitted a new Export lease");
+    }
+
     lease->release();
     const auto owner_retained_resource = resources.inspect(*resource_id);
     if (!owner_retained_resource
