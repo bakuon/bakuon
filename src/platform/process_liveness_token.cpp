@@ -195,6 +195,49 @@ core::Status ProcessLivenessToken::probe(std::string_view name, bool& held)
     return core::Status::ok();
 }
 
+core::Status ProcessLivenessToken::remove(std::string_view name)
+{
+    bool held{};
+    const auto probe_status = probe(name, held);
+    if (!probe_status) {
+#if defined(_WIN32)
+        if (probe_status.native_code == ERROR_FILE_NOT_FOUND
+            || probe_status.native_code == ERROR_PATH_NOT_FOUND)
+            return core::Status::ok();
+#else
+        if (probe_status.native_code == ENOENT)
+            return core::Status::ok();
+#endif
+        return probe_status;
+    }
+    if (held)
+        return core::Status::error(core::ErrorCode::AlreadyExists,
+                                   "Worker liveness token is still held");
+
+    std::error_code filesystem_error;
+    const auto directory = std::filesystem::temp_directory_path(filesystem_error);
+    if (filesystem_error)
+        return core::Status::error(core::ErrorCode::Io,
+                                   "failed to resolve liveness token directory",
+                                   filesystem_error.value());
+    const auto path = directory
+        / (std::string{"bakuon-live-"} + std::string{name} + ".token");
+#if defined(_WIN32)
+    if (!DeleteFileW(path.c_str())) {
+        const auto error = GetLastError();
+        if (error == ERROR_FILE_NOT_FOUND || error == ERROR_PATH_NOT_FOUND)
+            return core::Status::ok();
+        return core::Status::error(core::ErrorCode::Io,
+                                   "failed to remove Worker liveness token", error);
+    }
+#else
+    if (::unlink(path.c_str()) != 0 && errno != ENOENT)
+        return core::Status::error(core::ErrorCode::Io,
+                                   "failed to remove Worker liveness token", errno);
+#endif
+    return core::Status::ok();
+}
+
 bool ProcessLivenessToken::valid() const noexcept
 {
     return handle_.valid();
