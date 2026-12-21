@@ -215,6 +215,8 @@ struct Supervisor::WorkerSession final {
     std::optional<platform::NativeHandleSidebandListener> sideband_listener;
     std::optional<platform::NativeHandle> sideband_transport;
     std::mutex sideband_mutex;
+    platform::NativeHandle transfer_target_process;
+    std::mutex transfer_target_mutex;
     std::string sideband_endpoint;
     std::shared_ptr<ipc::AsyncFramedChannel> channel;
     WorkerInfo info;
@@ -943,6 +945,14 @@ void Supervisor::reconnect_monitor(
 #else
                 launch_status = platform::Process::launch(spec, replacement);
 #endif
+                auto transfer_target = replacement.duplicate_handle_transfer_target();
+#if defined(_WIN32)
+                if (launch_status && !transfer_target.valid()) {
+                    launch_status = core::Status::error(
+                        core::ErrorCode::ProcessLaunch,
+                        "failed to duplicate Worker process handle for native transfer");
+                }
+#endif
                 if (!launch_status) {
                     (void)invoke_control(executor, [state, session] {
                         std::lock_guard lock(state->mutex);
@@ -971,6 +981,10 @@ void Supervisor::reconnect_monitor(
                 }
 
                 session->process = std::move(replacement);
+                {
+                    std::lock_guard target_lock(session->transfer_target_mutex);
+                    session->transfer_target_process = std::move(transfer_target);
+                }
                 session->process_spec = spec;
                 const auto launch_status_update = invoke_control(
                     executor, [state, session, next_generation] {
@@ -1147,6 +1161,17 @@ core::Status Supervisor::start(std::string_view worker_executable,
         status = platform::Process::launch(spec, session->process);
         if (!status)
             return fail_start(status);
+        auto transfer_target = session->process.duplicate_handle_transfer_target();
+#if defined(_WIN32)
+        if (!transfer_target.valid())
+            return fail_start(core::Status::error(
+                core::ErrorCode::ProcessLaunch,
+                "failed to duplicate Worker process handle for native transfer"));
+#endif
+        {
+            std::lock_guard target_lock(session->transfer_target_mutex);
+            session->transfer_target_process = std::move(transfer_target);
+        }
         session->process_spec = spec;
         session->restart_policy_config = restart_policy_config_;
         session->restart_policy = RestartPolicy::create(restart_policy_config_);
@@ -1422,6 +1447,19 @@ core::Status Supervisor::add_worker(const WorkerSpec& spec)
     if (!status) {
         rollback();
         return status;
+    }
+    auto transfer_target = session->process.duplicate_handle_transfer_target();
+#if defined(_WIN32)
+    if (!transfer_target.valid()) {
+        rollback();
+        return core::Status::error(
+            core::ErrorCode::ProcessLaunch,
+            "failed to duplicate Worker process handle for native transfer");
+    }
+#endif
+    {
+        std::lock_guard target_lock(session->transfer_target_mutex);
+        session->transfer_target_process = std::move(transfer_target);
     }
 
     session->process_spec = process_spec;
@@ -2523,8 +2561,23 @@ core::Status Supervisor::send_native_handle(
         }
     }
 
-    const auto receipt = platform::HandleBroker::send_tracked_to_process(
-        sideband_transport, source, worker_identity.pid, metadata, broker_error);
+    platform::NativeHandle target_process;
+    {
+        std::lock_guard target_lock(session->transfer_target_mutex);
+        if (session->transfer_target_process.valid()) {
+            target_process = platform::HandleBroker::duplicate(
+                session->transfer_target_process, broker_error);
+        }
+    }
+#if defined(_WIN32)
+    if (!target_process.valid()) {
+        static_cast<void>(state_->native_handle_transfers.cancel(identity, transfer_error));
+        return core::Status::error(core::ErrorCode::Io,
+                                   "Worker process transfer handle is unavailable");
+    }
+#endif
+    const auto receipt = platform::HandleBroker::send_tracked(
+        sideband_transport, source, target_process, metadata, broker_error);
     if (!receipt) {
         if (broker_error == platform::HandleBrokerError::TransferFailed) {
             static_cast<void>(state_->native_handle_transfers.mark_unknown(
