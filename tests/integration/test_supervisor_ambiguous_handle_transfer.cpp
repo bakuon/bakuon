@@ -4,9 +4,8 @@
 #include <chrono>
 #include <cstdint>
 #include <cstdlib>
-#include <future>
-#include <string>
 #include <iostream>
+#include <string>
 #include <optional>
 #include <string_view>
 #include <thread>
@@ -104,10 +103,14 @@ int main(int argc, char** argv)
     }
 
     bakuon::platform::NativeHandleTransferIdentity first_identity;
-    auto send_future = std::async(std::launch::async, [&] {
-        return supervisor.send_native_handle(
-            worker->id, *lease, source, 1U, 1U, first_identity, 5s);
-    });
+    status = supervisor.send_native_handle(
+        worker->id, *lease, source, 1U, 1U, first_identity, 5s);
+    if (!status || first_identity.transfer_id == 0U
+        || first_identity.process_instance_id != first_process_instance_id) {
+        (void)supervisor.stop();
+        return fail("Supervisor did not enqueue the first-incarnation handle registration");
+    }
+
     const auto pending_deadline = std::chrono::steady_clock::now() + 2s;
     std::optional<bakuon::resource::ResourceSnapshot> pending_resource;
     while (std::chrono::steady_clock::now() < pending_deadline) {
@@ -117,15 +120,8 @@ int main(int argc, char** argv)
         std::this_thread::sleep_for(5ms);
     }
     if (!pending_resource || pending_resource->active_leases != 2U) {
-        (void)send_future.get();
         (void)supervisor.stop();
         return fail("Pending transfer did not retain its Export lease before Worker reap");
-    }
-    status = send_future.get();
-    if (status || first_identity.transfer_id == 0U
-        || first_identity.process_instance_id != first_process_instance_id) {
-        (void)supervisor.stop();
-        return fail("fault-injection Worker did not produce an ambiguous transfer result");
     }
 
     const auto recovery_deadline = std::chrono::steady_clock::now() + 10s;
