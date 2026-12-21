@@ -2457,14 +2457,6 @@ core::Status Supervisor::send_native_handle(
                                    "native handle transfer requires a live Export lease");
     }
 
-    resource::ResourceError resource_error{};
-    auto retained_lease = state_->resource_registry.retain_lease(
-        export_lease, resource_error);
-    if (!retained_lease) {
-        return core::Status::error(core::ErrorCode::InvalidArgument,
-                                   resource::to_string(resource_error));
-    }
-
     std::shared_ptr<WorkerSession> session;
     std::shared_ptr<ipc::AsyncFramedChannel> channel;
     WorkerInfo worker_identity;
@@ -2513,6 +2505,14 @@ core::Status Supervisor::send_native_handle(
     if (transfer_id == 0U)
         return core::Status::error(core::ErrorCode::Backpressure,
                                    "native handle transfer ID space is exhausted");
+
+    resource::ResourceError resource_error{};
+    auto retained_lease = state_->resource_registry.retain_lease(
+        export_lease, supervisor_id, resource_error);
+    if (!retained_lease) {
+        return core::Status::error(core::ErrorCode::InvalidArgument,
+                                   resource::to_string(resource_error));
+    }
 
     const std::lock_guard transfer_send_lock(session->transfer_send_mutex);
     platform::NativeHandle sideband_transport;
