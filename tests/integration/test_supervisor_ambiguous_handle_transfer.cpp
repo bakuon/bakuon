@@ -163,6 +163,22 @@ int main(int argc, char** argv)
         return fail("replacement Worker could not register a new-incarnation transfer");
     }
 
+    const auto replacement_active_deadline = std::chrono::steady_clock::now() + 6s;
+    std::optional<bakuon::supervisor::NativeHandleTransferSnapshot> replacement_snapshot;
+    while (std::chrono::steady_clock::now() < replacement_active_deadline) {
+        replacement_snapshot =
+            supervisor.native_handle_transfers().inspect(replacement_identity);
+        if (replacement_snapshot
+            && replacement_snapshot->state == bakuon::supervisor::NativeHandleTransferState::Active)
+            break;
+        std::this_thread::sleep_for(10ms);
+    }
+    if (!replacement_snapshot
+        || replacement_snapshot->state != bakuon::supervisor::NativeHandleTransferState::Active) {
+        (void)supervisor.stop();
+        return fail("replacement Worker registration ACK did not activate the new transfer");
+    }
+
     bakuon::supervisor::NativeHandleRevokeResult stale_revoke_result{};
     const auto stale_revoke_status = supervisor.revoke_native_handle(
         first_identity, stale_revoke_result, 1s);
@@ -170,7 +186,7 @@ int main(int argc, char** argv)
         (void)supervisor.stop();
         return fail("old Process Instance ID unexpectedly addressed the replacement Worker");
     }
-    const auto replacement_snapshot =
+    replacement_snapshot =
         supervisor.native_handle_transfers().inspect(replacement_identity);
     if (!replacement_snapshot
         || replacement_snapshot->state != bakuon::supervisor::NativeHandleTransferState::Active) {
