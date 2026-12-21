@@ -1,6 +1,7 @@
 #include <bakuon/ipc/local_channel.hpp>
 #include <bakuon/ipc/native_handle_revocation.hpp>
 #include <bakuon/platform/native_handle_registry.hpp>
+#include <bakuon/platform/native_handle_sideband.hpp>
 #include <bakuon/platform/platform.hpp>
 
 #include <charconv>
@@ -113,6 +114,7 @@ constexpr auto kReconnectRetryDelay = 50ms;
 int main(int argc, char** argv)
 {
     std::string endpoint;
+    std::string handle_endpoint;
     std::string runtime_id;
     std::string worker_id;
     std::uint64_t generation{};
@@ -121,6 +123,8 @@ int main(int argc, char** argv)
         const std::string_view value{argv[index + 1]};
         if (option == "--endpoint") {
             endpoint = value;
+        } else if (option == "--handle-endpoint") {
+            handle_endpoint = value;
         } else if (option == "--runtime-id") {
             runtime_id = value;
         } else if (option == "--worker-id") {
@@ -134,8 +138,17 @@ int main(int argc, char** argv)
             return 2;
         }
     }
-    if (endpoint.empty() || runtime_id.empty() || worker_id.empty() || generation == 0)
+    if (endpoint.empty() || handle_endpoint.empty() || runtime_id.empty()
+        || worker_id.empty() || generation == 0)
         return 2;
+
+    bakuon::platform::NativeHandleSidebandError sideband_error{};
+    auto sideband_transport = bakuon::platform::connect_native_handle_sideband(
+        handle_endpoint, sideband_error);
+    if (!sideband_transport) {
+        std::cerr << bakuon::platform::to_string(sideband_error) << '\n';
+        return 12;
+    }
 
     bakuon::ipc::LocalChannel channel;
     bakuon::platform::NativeHandleRegistry native_handle_registry;
