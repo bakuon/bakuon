@@ -263,9 +263,11 @@ void post_control(const std::shared_ptr<ipc::AsyncSerialExecutor>& executor,
         result = NativeHandleRevokeResult::InvalidIdentity;
         break;
     case protocol::v1::NativeHandleRevokeAck::INVALID_METADATA:
-    case protocol::v1::NativeHandleRevokeAck::RESULT_UNSPECIFIED:
         result = NativeHandleRevokeResult::InvalidMetadata;
         break;
+    case protocol::v1::NativeHandleRevokeAck::RESULT_UNSPECIFIED:
+    default:
+        return std::nullopt;
     }
 
     NativeHandleTransferError error{};
