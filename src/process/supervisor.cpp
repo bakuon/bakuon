@@ -412,7 +412,7 @@ void Supervisor::heartbeat_tick(
         const auto supervisor_id = state->supervisor_process_id;
         const auto timestamp = item.timestamp;
         const auto channel_epoch = item.channel_epoch;
-        const auto send_status = session->channel->async_request(
+        const auto send_status = channel->async_request(
             item.request, kHeartbeatTimeout,
             [weak_state, weak_executor, identity, runtime_id, supervisor_id,
              timestamp, channel_epoch](
@@ -2415,6 +2415,7 @@ core::Status Supervisor::send_native_handle(
     }
 
     std::shared_ptr<WorkerSession> session;
+    std::shared_ptr<ipc::AsyncFramedChannel> channel;
     WorkerInfo worker_identity;
     std::string runtime_id;
     std::string supervisor_id;
@@ -2444,6 +2445,7 @@ core::Status Supervisor::send_native_handle(
             return core::Status::error(core::ErrorCode::NotFound,
                                        "target Worker session is not connected");
         session = *found_session;
+        channel = session->channel;
         worker_identity = *worker;
         runtime_id = state_->runtime_id;
         supervisor_id = state_->supervisor_process_id;
