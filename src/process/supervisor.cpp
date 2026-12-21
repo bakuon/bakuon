@@ -149,6 +149,61 @@ void post_control(const std::shared_ptr<ipc::AsyncSerialExecutor>& executor,
     return found == workers.end() ? nullptr : &*found;
 }
 
+
+[[nodiscard]] bool consume_native_handle_registration_ack(
+    NativeHandleTransferRegistry& transfers,
+    const protocol::v1::Envelope& acknowledgement,
+    std::string_view runtime_instance_id,
+    std::string_view supervisor_process_id,
+    const WorkerInfo& worker)
+{
+    if (!acknowledgement.has_native_handle_register_ack()
+        || acknowledgement.message_id() == 0U
+        || acknowledgement.correlation_id() == 0U
+        || acknowledgement.protocol_major() != ipc::kProtocolMajor
+        || acknowledgement.protocol_minor() > ipc::kProtocolMinor
+        || acknowledgement.runtime_instance_id() != runtime_instance_id
+        || acknowledgement.source_instance_id() != worker.process_instance_id
+        || acknowledgement.target_instance_id() != supervisor_process_id
+        || acknowledgement.worker_id() != worker.id
+        || acknowledgement.worker_generation() != worker.generation) {
+        return false;
+    }
+
+    const auto& body = acknowledgement.native_handle_register_ack();
+    const auto& wire_identity = body.identity();
+    const platform::NativeHandleTransferIdentity identity{
+        wire_identity.resource_id(), wire_identity.generation(),
+        wire_identity.process_instance_id(), wire_identity.transfer_id()};
+    const platform::HandleTransferMetadata metadata{
+        identity.resource_id, identity.generation, body.handle_kind(),
+        body.access_mask(), identity.transfer_id};
+    const auto pending = transfers.inspect(identity);
+    if (!pending || identity.process_instance_id != worker.process_instance_id
+        || pending->worker_id != worker.id
+        || pending->worker_generation != worker.generation
+        || pending->state != NativeHandleTransferState::Pending
+        || pending->metadata.resource_id != metadata.resource_id
+        || pending->metadata.generation != metadata.generation
+        || pending->metadata.handle_kind != metadata.handle_kind
+        || pending->metadata.access_mask != metadata.access_mask
+        || pending->metadata.transfer_id != metadata.transfer_id) {
+        return false;
+    }
+
+    NativeHandleTransferError error{};
+    if (body.result() == protocol::v1::NativeHandleRegisterAck::REGISTERED)
+        return transfers.activate(identity, error);
+
+    if (body.result() == protocol::v1::NativeHandleRegisterAck::INVALID_IDENTITY
+        || body.result() == protocol::v1::NativeHandleRegisterAck::INVALID_METADATA
+        || body.result() == protocol::v1::NativeHandleRegisterAck::RECEIVE_FAILED
+        || body.result() == protocol::v1::NativeHandleRegisterAck::DUPLICATE_TRANSFER) {
+        return transfers.cancel(identity, error);
+    }
+    return false;
+}
+
 } // namespace
 
 struct Supervisor::WorkerSession final {
