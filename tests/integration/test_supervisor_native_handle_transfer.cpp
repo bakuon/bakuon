@@ -82,6 +82,17 @@ int main(int argc, char** argv)
         return fail("could not create and publish the exportable resource");
     }
 
+    auto read_only_lease = resources.acquire(
+        *resource_id, worker->process_instance_id,
+        bakuon::resource::Permission::Read, resource_error);
+    bakuon::platform::NativeHandleTransferIdentity rejected_identity;
+    if (!read_only_lease
+        || supervisor.send_native_handle(
+            worker->id, *read_only_lease, source, 1U, 1U, rejected_identity, 1s)) {
+        (void)supervisor.stop();
+        return fail("Supervisor accepted a non-Export lease");
+    }
+
     auto lease = resources.acquire(*resource_id, worker->process_instance_id,
                                    bakuon::resource::Permission::Export, resource_error);
     if (!lease) {
