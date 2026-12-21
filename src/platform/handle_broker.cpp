@@ -242,6 +242,33 @@ std::optional<HandleTransferReceipt> HandleBroker::send_tracked(
 #endif
 }
 
+std::optional<HandleTransferReceipt> HandleBroker::send_tracked_to_process(
+    const NativeHandle& transport,
+    const NativeHandle& source,
+    unsigned long target_process_id,
+    const HandleTransferMetadata& metadata,
+    HandleBrokerError& error) noexcept
+{
+#if defined(_WIN32)
+    if (target_process_id == 0UL) {
+        error = HandleBrokerError::InvalidHandle;
+        return std::nullopt;
+    }
+    const auto process = OpenProcess(PROCESS_DUP_HANDLE, FALSE,
+                                     static_cast<DWORD>(target_process_id));
+    if (process == nullptr) {
+        error = HandleBrokerError::DuplicateFailed;
+        return std::nullopt;
+    }
+    const NativeHandle target_process{reinterpret_cast<std::intptr_t>(process)};
+    return send_tracked(transport, source, target_process, metadata, error);
+#else
+    static_cast<void>(target_process_id);
+    const NativeHandle target_process;
+    return send_tracked(transport, source, target_process, metadata, error);
+#endif
+}
+
 bool HandleBroker::send(
     const NativeHandle& transport,
     const NativeHandle& source,
