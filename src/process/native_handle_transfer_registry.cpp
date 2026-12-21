@@ -79,7 +79,8 @@ bool NativeHandleTransferRegistry::begin(
     const platform::HandleTransferMetadata& metadata,
     std::string_view worker_id,
     std::uint64_t worker_generation,
-    NativeHandleTransferError& error)
+    NativeHandleTransferError& error,
+    std::uint64_t expected_request_message_id)
 {
     error = NativeHandleTransferError::None;
     if (!valid_identity(identity)) {
@@ -107,7 +108,7 @@ bool NativeHandleTransferRegistry::begin(
     }
     NativeHandleTransferSnapshot snapshot{
         identity, metadata, std::string{worker_id}, worker_generation,
-        NativeHandleTransferState::Pending};
+        NativeHandleTransferState::Pending, expected_request_message_id};
     impl_->records.emplace(key, std::move(snapshot));
     return true;
 }
