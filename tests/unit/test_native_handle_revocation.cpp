@@ -180,7 +180,7 @@ int main()
     CHECK(acknowledgement.source_instance_id() == "worker-instance-7");
     CHECK(acknowledgement.correlation_id() == registration_request.message_id());
     CHECK(acknowledgement.native_handle_register_ack().result()
-          == protocol::v1::NativeHandleRegisterAck::REGISTERED);
+          == protocol::v1::NativeHandleRegisterAck::REGISTER_RESULT_REGISTERED);
     auto registered_borrow = registry.acquire(registration_identity, registry_error);
     CHECK(registered_borrow.has_value());
     CHECK(registered_borrow->valid());
@@ -204,7 +204,7 @@ int main()
         acknowledgement);
     CHECK(status);
     CHECK(acknowledgement.native_handle_register_ack().result()
-          == protocol::v1::NativeHandleRegisterAck::INVALID_METADATA);
+          == protocol::v1::NativeHandleRegisterAck::REGISTER_RESULT_INVALID_METADATA);
 
     auto forged_registration = registration_request;
     forged_registration.set_source_instance_id("untrusted-instance");
