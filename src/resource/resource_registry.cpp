@@ -358,6 +358,49 @@ bool ResourceRegistry::owns_lease(const ResourceLease& lease) const noexcept
     return state_ && lease_state == state_ && static_cast<bool>(lease);
 }
 
+std::optional<ResourceLease> ResourceRegistry::retain_lease(
+    const ResourceLease& lease, ResourceError& error)
+{
+    error = ResourceError::None;
+    if (!state_ || lease.state_.lock() != state_ || lease.lease_id_ == 0U
+        || lease.state_value_ == LeaseState::Released) {
+        error = ResourceError::InvalidArgument;
+        return std::nullopt;
+    }
+
+    std::lock_guard lock(state_->mutex);
+    const auto active_lease = state_->leases.find(lease.lease_id_);
+    if (active_lease == state_->leases.end()
+        || active_lease->second.resource_id != lease.resource_id_
+        || active_lease->second.principal_id != lease.principal_id_
+        || active_lease->second.permissions != lease.permissions_) {
+        error = ResourceError::NotFound;
+        return std::nullopt;
+    }
+
+    const auto resource = state_->resources.find(lease.resource_id_.value);
+    if (resource == state_->resources.end()
+        || resource->second.snapshot.id.generation != lease.resource_id_.generation
+        || resource->second.snapshot.state == ResourceState::Destroyed) {
+        error = ResourceError::StaleGeneration;
+        return std::nullopt;
+    }
+    if (state_->next_lease_id == 0U
+        || state_->next_lease_id == std::numeric_limits<std::uint64_t>::max()) {
+        error = ResourceError::LeaseIdExhausted;
+        return std::nullopt;
+    }
+
+    const auto retained_id = state_->next_lease_id++;
+    state_->leases.emplace(
+        retained_id,
+        LeaseRecord{lease.resource_id_, lease.principal_id_,
+                    lease.permissions_, LeaseState::Acquired});
+    ++resource->second.snapshot.active_leases;
+    return ResourceLease{state_, retained_id, lease.resource_id_,
+                         lease.principal_id_, lease.permissions_};
+}
+
 std::size_t ResourceRegistry::active_resource_count() const {
     if (!state_) return 0U;
     std::lock_guard lock(state_->mutex);
