@@ -1,5 +1,9 @@
 #include <bakuon/platform/process.hpp>
 
+#include <cstdint>
+#include <fstream>
+#include <sstream>
+#include <string>
 #include <utility>
 #include <vector>
 
@@ -14,6 +18,10 @@
 #    include <sys/wait.h>
 #    include <thread>
 #    include <unistd.h>
+#    if defined(__APPLE__)
+#        include <libproc.h>
+#        include <sys/proc_info.h>
+#    endif
 
 extern char** environ;
 #endif
@@ -273,6 +281,68 @@ unsigned long Process::pid() const noexcept
 #else
     return static_cast<unsigned long>(impl_->pid);
 #endif
+}
+
+core::Status Process::identity(std::string& value) const
+{
+    value.clear();
+    if (!valid())
+        return core::Status::error(core::ErrorCode::NotFound,
+                                   "process identity requires a valid process");
+
+#if defined(_WIN32)
+    FILETIME creation_time{};
+    FILETIME exit_time{};
+    FILETIME kernel_time{};
+    FILETIME user_time{};
+    if (!GetProcessTimes(impl_->process, &creation_time, &exit_time,
+                         &kernel_time, &user_time)) {
+        return core::Status::error(core::ErrorCode::Io,
+                                   "GetProcessTimes failed", GetLastError());
+    }
+    const auto creation_ticks =
+        (static_cast<std::uint64_t>(creation_time.dwHighDateTime) << 32U)
+        | static_cast<std::uint64_t>(creation_time.dwLowDateTime);
+    value = "win:" + std::to_string(impl_->pid) + ":" + std::to_string(creation_ticks);
+#elif defined(__APPLE__)
+    proc_bsdinfo info{};
+    const int bytes = proc_pidinfo(impl_->pid, PROC_PIDTBSDINFO, 0,
+                                   &info, static_cast<int>(sizeof(info)));
+    if (bytes != static_cast<int>(sizeof(info))) {
+        return core::Status::error(core::ErrorCode::Io,
+                                   "proc_pidinfo failed to query process identity", errno);
+    }
+    value = "macos:" + std::to_string(impl_->pid) + ":"
+        + std::to_string(info.pbi_start_tvsec) + ":"
+        + std::to_string(info.pbi_start_tvusec);
+#else
+    const auto stat_path = std::string{"/proc/"} + std::to_string(impl_->pid) + "/stat";
+    std::ifstream stat_file(stat_path);
+    std::string stat_line;
+    if (!stat_file || !std::getline(stat_file, stat_line)) {
+        return core::Status::error(core::ErrorCode::Io,
+                                   "failed to read Linux process stat identity", errno);
+    }
+    const auto command_end = stat_line.rfind(')');
+    if (command_end == std::string::npos || command_end + 1U >= stat_line.size()) {
+        return core::Status::error(core::ErrorCode::Protocol,
+                                   "Linux process stat record is malformed");
+    }
+    std::istringstream fields{stat_line.substr(command_end + 1U)};
+    std::string field;
+    for (int index = 0; index < 19; ++index) {
+        if (!(fields >> field)) {
+            return core::Status::error(core::ErrorCode::Protocol,
+                                       "Linux process stat record is truncated");
+        }
+    }
+    if (!(fields >> field)) {
+        return core::Status::error(core::ErrorCode::Protocol,
+                                   "Linux process start time is missing");
+    }
+    value = "linux:" + std::to_string(impl_->pid) + ":" + field;
+#endif
+    return core::Status::ok();
 }
 
 NativeHandle Process::duplicate_handle_transfer_target() const noexcept
