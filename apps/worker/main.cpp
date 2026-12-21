@@ -226,8 +226,10 @@ int main(int argc, char** argv)
             if (!status)
                 return 13;
 #if defined(BAKUON_TEST_EXIT_AFTER_HANDLE_IMPORT_ON_FIRST_GENERATION)
-            if (generation == 1U)
+            if (generation == 1U) {
+                std::this_thread::sleep_for(500ms);
                 return 42;
+            }
 #endif
             status = channel.send(acknowledgement);
             if (!status) {
