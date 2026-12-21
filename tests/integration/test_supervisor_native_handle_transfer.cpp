@@ -65,6 +65,11 @@ int main(int argc, char** argv)
     bakuon::platform::NativeHandle source{descriptors[1]};
 #endif
 
+    if (!read_handle.valid() || !source.valid()) {
+        (void)supervisor.stop();
+        return fail("native pipe handles are invalid");
+    }
+
     auto& resources = supervisor.resource_registry();
     bakuon::resource::ResourceError resource_error{};
     const auto resource_id = resources.create(
