@@ -4,12 +4,14 @@
 
 #include <cstdlib>
 #include <iostream>
+#include <string>
 #include <utility>
 
 #if defined(_WIN32)
 #    define NOMINMAX
 #    include <windows.h>
 #else
+#    include <sys/socket.h>
 #    include <unistd.h>
 #endif
 
