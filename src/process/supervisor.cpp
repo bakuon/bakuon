@@ -2510,7 +2510,7 @@ core::Status Supervisor::revoke_native_handle(
     revoke_result = NativeHandleRevokeResult::Unknown;
     if (transfer_identity.resource_id == 0U || transfer_identity.generation == 0U
         || transfer_identity.process_instance_id.empty()
-        || transfer_identity.process_instance_id.find('\\0') != std::string::npos
+        || transfer_identity.process_instance_id.find('\0') != std::string::npos
         || transfer_identity.transfer_id == 0U
         || acknowledgement_timeout.count() <= 0) {
         return core::Status::error(core::ErrorCode::InvalidArgument,
