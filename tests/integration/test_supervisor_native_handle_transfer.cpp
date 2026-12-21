@@ -142,15 +142,54 @@ int main(int argc, char** argv)
         return fail("Supervisor rejected native handle transfer");
     }
 
+    bakuon::platform::NativeHandleTransferIdentity revoke_identity;
+    status = supervisor.send_native_handle(
+        worker->id, *lease, source, 1U, 1U, revoke_identity, 5s);
+    if (!status || revoke_identity.transfer_id == 0U
+        || revoke_identity.transfer_id == identity.transfer_id) {
+        (void)supervisor.stop();
+        return fail("Supervisor failed to create a second transfer for revoke validation");
+    }
+
+    const auto revoke_ready_deadline = std::chrono::steady_clock::now() + 6s;
+    std::optional<bakuon::supervisor::NativeHandleTransferSnapshot> revoke_snapshot;
+    while (std::chrono::steady_clock::now() < revoke_ready_deadline) {
+        revoke_snapshot = supervisor.native_handle_transfers().inspect(revoke_identity);
+        if (revoke_snapshot
+            && revoke_snapshot->state == bakuon::supervisor::NativeHandleTransferState::Active)
+            break;
+        std::this_thread::sleep_for(10ms);
+    }
+    if (!revoke_snapshot
+        || revoke_snapshot->state != bakuon::supervisor::NativeHandleTransferState::Active) {
+        (void)supervisor.stop();
+        return fail("second Worker handle registration did not become Active");
+    }
+
     read_only_lease->release();
     lease->release();
     (void)resources.recover_process(exporter_instance_id);
     (void)resources.recover_process(owner_instance_id);
     const auto retained_resource = resources.inspect(*resource_id);
-    if (!retained_resource || retained_resource->active_leases != 1U
+    if (!retained_resource || retained_resource->active_leases != 2U
         || retained_resource->state != bakuon::resource::ResourceState::Retiring) {
         (void)supervisor.stop();
-        return fail("transfer did not retain its Supervisor-owned Export lease across exporter/owner recovery");
+        return fail("transfers did not retain their Supervisor-owned Export leases across exporter/owner recovery");
+    }
+
+    bakuon::supervisor::NativeHandleRevokeResult revoke_result{};
+    status = supervisor.revoke_native_handle(revoke_identity, revoke_result, 5s);
+    if (!status || revoke_result != bakuon::supervisor::NativeHandleRevokeResult::Released) {
+        (void)supervisor.stop();
+        return fail("Supervisor cooperative revoke did not receive a RELEASED acknowledgement");
+    }
+    revoke_snapshot = supervisor.native_handle_transfers().inspect(revoke_identity);
+    const auto after_revoke_resource = resources.inspect(*resource_id);
+    if (!revoke_snapshot
+        || revoke_snapshot->state != bakuon::supervisor::NativeHandleTransferState::Revoked
+        || !after_revoke_resource || after_revoke_resource->active_leases != 1U) {
+        (void)supervisor.stop();
+        return fail("RELEASED acknowledgement did not finalize only the matching transfer lease");
     }
 
     const auto deadline = std::chrono::steady_clock::now() + 6s;
