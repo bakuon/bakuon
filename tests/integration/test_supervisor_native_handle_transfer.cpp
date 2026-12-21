@@ -130,6 +130,14 @@ int main(int argc, char** argv)
         return fail("Supervisor rejected native handle transfer");
     }
 
+    read_only_lease->release();
+    lease->release();
+    const auto retained_resource = resources.inspect(*resource_id);
+    if (!retained_resource || retained_resource->active_leases != 1U) {
+        (void)supervisor.stop();
+        return fail("active handle transfer did not retain its Export lease");
+    }
+
     const auto deadline = std::chrono::steady_clock::now() + 6s;
     std::optional<bakuon::supervisor::NativeHandleTransferSnapshot> snapshot;
     while (std::chrono::steady_clock::now() < deadline) {
@@ -153,6 +161,11 @@ int main(int argc, char** argv)
     if (!snapshot
         || snapshot->state != bakuon::supervisor::NativeHandleTransferState::ProcessExited)
         return fail("confirmed Worker reap did not reclaim its transferred handle record");
+
+    const auto reclaimed_resource = resources.inspect(*resource_id);
+    if (!reclaimed_resource || reclaimed_resource->active_leases != 0U) {
+        return fail("confirmed Worker reap did not release the retained Export lease");
+    }
 
     std::cout << "Supervisor multiprocess native handle transfer passed\n";
     return EXIT_SUCCESS;
