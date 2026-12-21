@@ -126,6 +126,7 @@ add_library(
     src/process/supervisor.cpp
     src/process/restart_policy.cpp
     src/process/native_handle_transfer_registry.cpp
+    src/process/recovery_manifest.cpp
 )
 add_library(bakuon::supervisor ALIAS bakuon_supervisor)
 target_include_directories(
@@ -151,6 +152,11 @@ target_link_libraries(bakuon_worker PRIVATE bakuon::ipc bakuon::warnings)
 
 if(BAKUON_BUILD_TESTS)
     target_compile_definitions(bakuon_supervisor PRIVATE BAKUON_TEST_FAULT_INJECTION=1)
+
+    add_executable(bakuon-recovery-manifest-tests tests/unit/test_recovery_manifest.cpp)
+    target_link_libraries(bakuon-recovery-manifest-tests PRIVATE bakuon::supervisor bakuon::warnings)
+    add_test(NAME bakuon.supervisor.recovery_manifest COMMAND bakuon-recovery-manifest-tests)
+    set_tests_properties(bakuon.supervisor.recovery_manifest PROPERTIES TIMEOUT 10)
 
     add_executable(bakuon-runtime-lock-tests tests/unit/test_runtime_lock.cpp)
     target_link_libraries(bakuon-runtime-lock-tests PRIVATE bakuon::platform bakuon::warnings)
