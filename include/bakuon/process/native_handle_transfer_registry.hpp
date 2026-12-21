@@ -47,6 +47,7 @@ struct NativeHandleTransferSnapshot final {
     std::string worker_id;
     std::uint64_t worker_generation{};
     NativeHandleTransferState state{NativeHandleTransferState::Pending};
+    std::uint64_t expected_request_message_id{};
 };
 
 struct NativeHandleTransferRecoveryReport final {
@@ -68,7 +69,8 @@ public:
         const platform::HandleTransferMetadata& metadata,
         std::string_view worker_id,
         std::uint64_t worker_generation,
-        NativeHandleTransferError& error);
+        NativeHandleTransferError& error,
+        std::uint64_t expected_request_message_id = 0U);
 
     [[nodiscard]] bool activate(
         const platform::NativeHandleTransferIdentity& identity,
