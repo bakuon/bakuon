@@ -308,3 +308,19 @@ P0.6a 的设计边界记录于 [ADR 0012](../adr/0012-shared-memory-segment-abi.
 - [ADR 0007：P0 Async IPC 生命周期强化](../adr/0007-p0-async-ipc-lifecycle-hardening.md)
 - [P0 Async IPC 验收矩阵](p0-async-ipc-acceptance.md)
 - [AI 工程实施规范](ai-engineering-spec.md)
+
+
+### P0.6e — Supervisor Crash Fail-Closed Recovery（实施中）
+
+设计边界记录于 [ADR 0035](../adr/0035-supervisor-crash-fail-closed-recovery.md)。
+
+- Supervisor 崩溃后不恢复旧 Runtime 的 Worker、Resource Registry、Native Handle Registry 或传递状态；新实例必须创建全新 Runtime ID 和 Worker Process Instance ID。
+- 使用 OS 管理的独占 Runtime Lock 串行化 Supervisor 生命周期与启动恢复；不能取得锁时拒绝启动。
+- 使用版本化 Recovery Manifest 记录旧 Runtime 身份、Worker 进程身份/liveness token，以及已登记的共享内存逻辑名称；Manifest 只作为清理 allow-list，不用于恢复旧 Runtime 状态。
+- 只有在每个旧 Worker 的进程身份与终止状态均得到验证后，才允许回收旧 Runtime 资源；PID、IPC 断开和超时均不能单独作为死亡证明。
+- POSIX 通过 Worker liveness token 与进程启动身份校验处理 Supervisor 崩溃后的遗留进程组；Windows 继续使用 Job Object kill-on-close，并通过 PID + process creation time 防止 PID reuse 误判。
+- Manifest 采用完整临时文件、flush、原子替换和目录 flush 的崩溃一致性提交；损坏、未知版本或无法确认旧进程时 fail closed。
+- 只清理 Manifest 中明确登记的 POSIX shared-memory 名称；未登记对象宁可保留为 orphan，也不能猜测删除。
+- 增加真实多进程测试：hard-kill Supervisor、启动替代 Supervisor、验证旧 Worker 终止、旧身份隔离、共享内存清理和新 Runtime 启动。
+
+当前仅完成架构决策与 ADR；跨平台 Runtime Lock、Manifest、Worker liveness token、进程身份校验、清理流程及故障注入测试仍待实现和四平台 CI 验证。
