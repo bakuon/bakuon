@@ -1166,8 +1166,12 @@ void Supervisor::reconnect_monitor(
                     int exit_code{};
                     const auto wait_status =
                         session->process.wait(kForcedShutdownMs, exit_code);
-                    if (wait_status)
+                    if (wait_status) {
                         session->process = platform::Process{};
+                        static_cast<void>(platform::ProcessLivenessToken::remove(
+                            session->liveness_token_name));
+                        session->liveness_token_name.clear();
+                    }
                     return;
                 }
             }
