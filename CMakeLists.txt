@@ -406,6 +406,22 @@ if(BAKUON_BUILD_TESTS)
         PROPERTIES TIMEOUT 45
     )
 
+    add_executable(bakuon-supervisor-transfer-lifecycle-soak
+                   tests/integration/test_supervisor_transfer_lifecycle_soak.cpp)
+    target_link_libraries(
+        bakuon-supervisor-transfer-lifecycle-soak
+        PRIVATE bakuon::supervisor bakuon::platform bakuon::resource bakuon::warnings
+    )
+    add_dependencies(bakuon-supervisor-transfer-lifecycle-soak bakuon_worker)
+    add_test(
+        NAME bakuon.supervisor.transfer_lifecycle_soak.integration
+        COMMAND bakuon-supervisor-transfer-lifecycle-soak $<TARGET_FILE:bakuon_worker>
+    )
+    set_tests_properties(
+        bakuon.supervisor.transfer_lifecycle_soak.integration
+        PROPERTIES TIMEOUT 120
+    )
+
     add_executable(bakuon-memory-slot-recovery-integration
                    tests/integration/test_shared_memory_slot_recovery.cpp)
     target_link_libraries(
