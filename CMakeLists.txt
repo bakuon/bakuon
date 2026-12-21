@@ -369,6 +369,26 @@ if(BAKUON_BUILD_TESTS)
         PROPERTIES TIMEOUT 30
     )
 
+    add_executable(bakuon-supervisor-multi-consumer-crash-recovery-integration
+                   tests/integration/test_supervisor_multi_consumer_crash_recovery.cpp)
+    target_link_libraries(
+        bakuon-supervisor-multi-consumer-crash-recovery-integration
+        PRIVATE bakuon::supervisor bakuon::platform bakuon::resource bakuon::warnings
+    )
+    add_dependencies(
+        bakuon-supervisor-multi-consumer-crash-recovery-integration
+        bakuon_test_consumer_crash_worker
+    )
+    add_test(
+        NAME bakuon.supervisor.multi_consumer_crash_recovery.integration
+        COMMAND bakuon-supervisor-multi-consumer-crash-recovery-integration
+                $<TARGET_FILE:bakuon_test_consumer_crash_worker>
+    )
+    set_tests_properties(
+        bakuon.supervisor.multi_consumer_crash_recovery.integration
+        PROPERTIES TIMEOUT 35
+    )
+
     add_executable(bakuon-memory-slot-recovery-integration
                    tests/integration/test_shared_memory_slot_recovery.cpp)
     target_link_libraries(
