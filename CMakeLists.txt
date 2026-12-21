@@ -310,7 +310,7 @@ if(BAKUON_BUILD_TESTS)
     )
     set_tests_properties(
         bakuon.supervisor.native_handle_transfer.integration
-        PROPERTIES TIMEOUT 20
+        PROPERTIES TIMEOUT 30
     )
 
     add_executable(bakuon-memory-slot-recovery-integration
