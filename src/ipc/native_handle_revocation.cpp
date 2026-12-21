@@ -148,12 +148,12 @@ core::Status handle_native_handle_register(
         || wire_identity.generation() == 0U
         || wire_identity.transfer_id() == 0U
         || wire_identity.process_instance_id() != process_instance_id) {
-        ack->set_result(protocol::v1::NativeHandleRegisterAck::INVALID_IDENTITY);
+        ack->set_result(protocol::v1::NativeHandleRegisterAck::REGISTER_RESULT_INVALID_IDENTITY);
         ack->set_detail("transfer identity does not match the authenticated Worker");
         return core::Status::ok();
     }
     if (body.handle_kind() == 0U || body.access_mask() == 0U) {
-        ack->set_result(protocol::v1::NativeHandleRegisterAck::INVALID_METADATA);
+        ack->set_result(protocol::v1::NativeHandleRegisterAck::REGISTER_RESULT_INVALID_METADATA);
         ack->set_detail("handle kind and access mask must be non-zero");
         return core::Status::ok();
     }
@@ -166,13 +166,13 @@ core::Status handle_native_handle_register(
         sideband_transport, process_instance_id, expected_metadata, error);
     if (!received_identity) {
         if (error == platform::NativeHandleRegistryError::DuplicateTransfer) {
-            ack->set_result(protocol::v1::NativeHandleRegisterAck::DUPLICATE_TRANSFER);
+            ack->set_result(protocol::v1::NativeHandleRegisterAck::REGISTER_RESULT_DUPLICATE_TRANSFER);
         } else if (error == platform::NativeHandleRegistryError::InvalidIdentity) {
-            ack->set_result(protocol::v1::NativeHandleRegisterAck::INVALID_IDENTITY);
+            ack->set_result(protocol::v1::NativeHandleRegisterAck::REGISTER_RESULT_INVALID_IDENTITY);
         } else if (error == platform::NativeHandleRegistryError::InvalidMetadata) {
-            ack->set_result(protocol::v1::NativeHandleRegisterAck::INVALID_METADATA);
+            ack->set_result(protocol::v1::NativeHandleRegisterAck::REGISTER_RESULT_INVALID_METADATA);
         } else {
-            ack->set_result(protocol::v1::NativeHandleRegisterAck::RECEIVE_FAILED);
+            ack->set_result(protocol::v1::NativeHandleRegisterAck::REGISTER_RESULT_RECEIVE_FAILED);
         }
         ack->set_detail(platform::to_string(error));
         return core::Status::ok();
@@ -186,12 +186,12 @@ core::Status handle_native_handle_register(
     if (!identity_matches) {
         platform::NativeHandleRegistryError release_error{};
         static_cast<void>(registry.release(*received_identity, release_error));
-        ack->set_result(protocol::v1::NativeHandleRegisterAck::INVALID_METADATA);
+        ack->set_result(protocol::v1::NativeHandleRegisterAck::REGISTER_RESULT_INVALID_METADATA);
         ack->set_detail("sideband transfer identity does not match the control request");
         return core::Status::ok();
     }
 
-    ack->set_result(protocol::v1::NativeHandleRegisterAck::REGISTERED);
+    ack->set_result(protocol::v1::NativeHandleRegisterAck::REGISTER_RESULT_REGISTERED);
     ack->set_detail("native handle registered by the Worker registry");
     return core::Status::ok();
 }
