@@ -237,6 +237,8 @@ core::Status Process::launch(const ProcessSpec& spec, Process& out)
         }
         if (action_error == 0)
             action_error = posix_spawn_file_actions_addclose(&actions, inherited_source);
+        if (action_error == 0 && source != static_cast<int>(spec.child_handle))
+            action_error = posix_spawn_file_actions_addclose(&actions, source);
     }
 
     posix_spawnattr_t attributes;
