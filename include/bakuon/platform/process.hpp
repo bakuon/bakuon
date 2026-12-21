@@ -13,6 +13,8 @@ struct ProcessSpec
     std::string              executable;
     std::vector<std::string> arguments;
     std::string              workspace;
+    std::intptr_t            inherited_handle{-1};
+    std::intptr_t            child_handle{-1};
 };
 
 class Process final
