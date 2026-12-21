@@ -328,3 +328,6 @@ P0.6a 的设计边界记录于 [ADR 0012](../adr/0012-shared-memory-segment-abi.
 **后续实现切片（进程实例身份查询）：** 新增 `Process::identity()`，在 Windows 通过进程句柄读取 PID + creation FILETIME，在 Linux 读取 `/proc/<pid>/stat` 的 starttime，在 macOS 读取 `proc_pidinfo(PROC_PIDTBSDINFO)` 的启动时间。身份查询失败返回错误，不以 PID 单独构成身份。该原语尚未接入 Recovery Manifest 或 Supervisor 恢复流程；Worker liveness token、终止证明与清理仍待后续切片。
 
 **当前实现切片（PR #50，待 CI 验收）：** 已新增独立的版本化 Recovery Manifest 数据模型与持久化 Store：固定 little-endian 编码、长度/数量上限、Worker/Process/共享内存名称重复校验、CRC32 完整性校验；保存采用同目录唯一临时文件、文件 flush、原子替换，POSIX 额外 flush 父目录，Windows 使用 `FlushFileBuffers` 与 `MOVEFILE_WRITE_THROUGH`。单元测试覆盖 round-trip、原子替换、重复身份拒绝和损坏文件拒绝。该切片**尚未**接入 Supervisor 启动/运行时资源注册，不代表旧 Worker 终止证明或共享内存清理已实现。
+
+
+**当前实现切片（Worker Liveness Token）：** 新增 `ProcessLivenessToken`，每个 Worker incarnation 在进程启动前创建独立 token。POSIX 使用继承的文件描述符与 `flock`；Windows 使用继承的独占文件句柄。`Process::launch` 只继承显式指定的 token handle，Worker 启动后接管并阻止该句柄继续传播到后代进程。Supervisor 初始 Worker、动态 Worker 和自动替换 Worker 均使用新 token；单元测试覆盖正常退出与强制终止后的 token 释放。该切片尚未将 token name 持久化到 Recovery Manifest，也未实现 token probe 与进程身份联合判定、parent-death watchdog、Supervisor startup recovery 或共享内存清理。
