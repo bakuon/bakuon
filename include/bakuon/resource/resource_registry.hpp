@@ -117,7 +117,8 @@ public:
     [[nodiscard]] std::size_t active_resource_count() const;
     [[nodiscard]] bool owns_lease(const ResourceLease& lease) const noexcept;
     [[nodiscard]] std::optional<ResourceLease> retain_lease(
-        const ResourceLease& lease, ResourceError& error);
+        const ResourceLease& lease, std::string_view retention_principal_id,
+        ResourceError& error);
 
 private:
     std::shared_ptr<detail::RegistryState> state_;
