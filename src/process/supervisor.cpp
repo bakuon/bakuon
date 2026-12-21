@@ -214,9 +214,7 @@ struct Supervisor::WorkerSession final {
     ipc::LocalChannel server;
     std::optional<platform::NativeHandleSidebandListener> sideband_listener;
     std::optional<platform::NativeHandle> sideband_transport;
-    std::mutex sideband_mutex;
-    platform::NativeHandle transfer_target_process;
-    std::mutex transfer_target_mutex;
+    std::mutex transfer_mutex;
     std::string sideband_endpoint;
     std::shared_ptr<ipc::AsyncFramedChannel> channel;
     WorkerInfo info;
@@ -834,7 +832,7 @@ void Supervisor::reconnect_monitor(
                         channel->close();
                     session->process = platform::Process{};
                     {
-                        std::lock_guard sideband_lock(session->sideband_mutex);
+                        std::lock_guard transfer_lock(session->transfer_mutex);
                         session->sideband_transport.reset();
                     }
                     session->sideband_listener.reset();
@@ -909,7 +907,7 @@ void Supervisor::reconnect_monitor(
                 session->sideband_listener = std::move(*sideband_listener);
                 session->sideband_endpoint = sideband_endpoint;
                 {
-                    std::lock_guard sideband_lock(session->sideband_mutex);
+                    std::lock_guard transfer_lock(session->transfer_mutex);
                     session->sideband_transport.reset();
                 }
                 const auto generation_arg = std::find(
@@ -982,7 +980,7 @@ void Supervisor::reconnect_monitor(
 
                 session->process = std::move(replacement);
                 {
-                    std::lock_guard target_lock(session->transfer_target_mutex);
+                    std::lock_guard transfer_lock(session->transfer_mutex);
                     session->transfer_target_process = std::move(transfer_target);
                 }
                 session->process_spec = spec;
@@ -1050,7 +1048,7 @@ void Supervisor::reconnect_monitor(
             if (needs_accept) {
                 bool has_sideband_transport{};
                 {
-                    std::lock_guard sideband_lock(session->sideband_mutex);
+                    std::lock_guard transfer_lock(session->transfer_mutex);
                     has_sideband_transport = session->sideband_transport.has_value();
                 }
                 if (replacement_process && !has_sideband_transport) {
@@ -1064,7 +1062,7 @@ void Supervisor::reconnect_monitor(
                         continue;
                     }
                     {
-                        std::lock_guard sideband_lock(session->sideband_mutex);
+                        std::lock_guard transfer_lock(session->transfer_mutex);
                         session->sideband_transport = std::move(*sideband);
                     }
                     session->sideband_listener.reset();
@@ -1174,7 +1172,7 @@ core::Status Supervisor::start(std::string_view worker_executable,
                 "failed to duplicate Worker process handle for native transfer"));
 #endif
         {
-            std::lock_guard target_lock(session->transfer_target_mutex);
+            std::lock_guard transfer_lock(session->transfer_mutex);
             session->transfer_target_process = std::move(transfer_target);
         }
         session->process_spec = spec;
@@ -1201,7 +1199,7 @@ core::Status Supervisor::start(std::string_view worker_executable,
                 core::ErrorCode::Timeout, platform::to_string(accepted_sideband_error)));
         }
         {
-            std::lock_guard sideband_lock(session->sideband_mutex);
+            std::lock_guard transfer_lock(session->transfer_mutex);
             session->sideband_transport = std::move(*accepted_sideband);
         }
         session->sideband_listener.reset();
@@ -1463,7 +1461,7 @@ core::Status Supervisor::add_worker(const WorkerSpec& spec)
     }
 #endif
     {
-        std::lock_guard target_lock(session->transfer_target_mutex);
+        std::lock_guard transfer_lock(session->transfer_mutex);
         session->transfer_target_process = std::move(transfer_target);
     }
 
@@ -1492,7 +1490,7 @@ core::Status Supervisor::add_worker(const WorkerSpec& spec)
                                    platform::to_string(accepted_sideband_error));
     }
     {
-        std::lock_guard sideband_lock(session->sideband_mutex);
+        std::lock_guard transfer_lock(session->transfer_mutex);
         session->sideband_transport = std::move(*accepted_sideband);
     }
     session->sideband_listener.reset();
@@ -2508,18 +2506,28 @@ core::Status Supervisor::send_native_handle(
                                    "native handle transfer ID space is exhausted");
 
     platform::NativeHandle sideband_transport;
+    platform::NativeHandle target_process;
     platform::HandleBrokerError broker_error{};
     {
-        std::lock_guard sideband_lock(session->sideband_mutex);
+        std::lock_guard transfer_lock(session->transfer_mutex);
         if (!session->sideband_transport || !session->sideband_transport->valid())
             return core::Status::error(core::ErrorCode::NotFound,
                                        "Worker sideband transport is unavailable");
         sideband_transport = platform::HandleBroker::duplicate(
             *session->sideband_transport, broker_error);
+        if (sideband_transport.valid() && session->transfer_target_process.valid()) {
+            target_process = platform::HandleBroker::duplicate(
+                session->transfer_target_process, broker_error);
+        }
     }
     if (!sideband_transport.valid())
         return core::Status::error(core::ErrorCode::Io,
                                    platform::to_string(broker_error));
+#if defined(_WIN32)
+    if (!target_process.valid())
+        return core::Status::error(core::ErrorCode::Io,
+                                   "Worker process transfer handle is unavailable");
+#endif
 
     const auto resource_id = export_lease.resource_id();
     const platform::NativeHandleTransferIdentity identity{
@@ -2566,21 +2574,6 @@ core::Status Supervisor::send_native_handle(
         }
     }
 
-    platform::NativeHandle target_process;
-    {
-        std::lock_guard target_lock(session->transfer_target_mutex);
-        if (session->transfer_target_process.valid()) {
-            target_process = platform::HandleBroker::duplicate(
-                session->transfer_target_process, broker_error);
-        }
-    }
-#if defined(_WIN32)
-    if (!target_process.valid()) {
-        static_cast<void>(state_->native_handle_transfers.cancel(identity, transfer_error));
-        return core::Status::error(core::ErrorCode::Io,
-                                   "Worker process transfer handle is unavailable");
-    }
-#endif
     const auto receipt = platform::HandleBroker::send_tracked(
         sideband_transport, source, target_process, metadata, broker_error);
     if (!receipt) {
