@@ -4,6 +4,8 @@
 #include <chrono>
 #include <cstdint>
 #include <cstdlib>
+#include <future>
+#include <string>
 #include <iostream>
 #include <optional>
 #include <string_view>
@@ -102,8 +104,24 @@ int main(int argc, char** argv)
     }
 
     bakuon::platform::NativeHandleTransferIdentity first_identity;
-    status = supervisor.send_native_handle(
-        worker->id, *lease, source, 1U, 1U, first_identity, 5s);
+    auto send_future = std::async(std::launch::async, [&] {
+        return supervisor.send_native_handle(
+            worker->id, *lease, source, 1U, 1U, first_identity, 5s);
+    });
+    const auto pending_deadline = std::chrono::steady_clock::now() + 2s;
+    std::optional<bakuon::resource::ResourceSnapshot> pending_resource;
+    while (std::chrono::steady_clock::now() < pending_deadline) {
+        pending_resource = resources.inspect(*resource_id);
+        if (pending_resource && pending_resource->active_leases == 2U)
+            break;
+        std::this_thread::sleep_for(5ms);
+    }
+    if (!pending_resource || pending_resource->active_leases != 2U) {
+        (void)send_future.get();
+        (void)supervisor.stop();
+        return fail("Pending transfer did not retain its Export lease before Worker reap");
+    }
+    status = send_future.get();
     if (status || first_identity.transfer_id == 0U
         || first_identity.process_instance_id != first_process_instance_id) {
         (void)supervisor.stop();
