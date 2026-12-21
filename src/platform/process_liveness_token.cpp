@@ -1,6 +1,7 @@
 #include <bakuon/platform/process_liveness_token.hpp>
 
 #include <filesystem>
+#include <limits>
 #include <string>
 #include <system_error>
 #include <utility>
@@ -112,6 +113,9 @@ core::Status ProcessLivenessToken::adopt(
                                    "failed to prevent liveness handle inheritance",
                                    GetLastError());
 #else
+    if (inherited_handle > static_cast<std::intptr_t>(std::numeric_limits<int>::max()))
+        return core::Status::error(core::ErrorCode::InvalidArgument,
+                                   "inherited Worker liveness descriptor is out of range");
     const int descriptor = static_cast<int>(inherited_handle);
     const int descriptor_flags = ::fcntl(descriptor, F_GETFD);
     if (descriptor_flags < 0)
