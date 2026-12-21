@@ -2424,24 +2424,13 @@ core::Status Supervisor::stop()
                         completion->set_value(std::move(completion_status));
                     });
             });
-        if (!status) {
-            if (!completed->exchange(true))
-                completion->set_value(status);
-            if (first_error)
-                first_error = status;
-        }
+        if (!status && !completed->exchange(true))
+            completion->set_value(status);
     }
 
     for (auto& result : shutdown_results) {
-        if (result.wait_for(kRequestWaitTimeout) != std::future_status::ready) {
-            if (first_error)
-                first_error = core::Status::error(core::ErrorCode::Timeout,
-                                                  "worker shutdown request timed out");
-            continue;
-        }
-        auto status = result.get();
-        if (!status && first_error)
-            first_error = std::move(status);
+        if (result.wait_for(kRequestWaitTimeout) == std::future_status::ready)
+            static_cast<void>(result.get());
     }
 
     for (const auto& session : snapshot.second) {
