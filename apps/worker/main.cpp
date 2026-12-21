@@ -217,6 +217,25 @@ int main(int argc, char** argv)
 #endif
         }
 
+        if (request.has_native_handle_register_request()) {
+            bakuon::protocol::v1::Envelope acknowledgement;
+            status = bakuon::ipc::handle_native_handle_register(
+                request, runtime_id, supervisor_instance_id, process_instance_id,
+                worker_id, generation, *sideband_transport, native_handle_registry,
+                acknowledgement);
+            if (!status)
+                return 13;
+            status = channel.send(acknowledgement);
+            if (!status) {
+                status = reconnect_channel(
+                    channel, endpoint, runtime_id, worker_id, generation,
+                    supervisor_instance_id);
+                if (!status)
+                    return 14;
+            }
+            continue;
+        }
+
         if (request.has_native_handle_revoke_request()) {
             bakuon::protocol::v1::Envelope acknowledgement;
             status = bakuon::ipc::handle_native_handle_revoke(
