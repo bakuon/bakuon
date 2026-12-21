@@ -67,7 +67,7 @@ bool terminate_process(unsigned long process_id)
         reinterpret_cast<std::intptr_t>(
             OpenProcess(PROCESS_TERMINATE, FALSE, static_cast<DWORD>(process_id)))};
     return process.valid()
-        && TerminateProcess(reinterpret_cast<HANDLE>(process.native_value()), 1) != FALSE;
+        && TerminateProcess(reinterpret_cast<HANDLE>(process.get()), 1) != FALSE;
 #else
     return ::kill(static_cast<pid_t>(process_id), SIGKILL) == 0;
 #endif
@@ -240,16 +240,6 @@ int main(int argc, char** argv)
         return fail("Owner recovery did not retire both resources while preserving Consumer leases");
     }
 
-    lease_a->release();
-    lease_b->release();
-    if (!wait_for_resource_state(
-            resources, *resource_a, bakuon::resource::ResourceState::Retiring, 2U, 1s)
-        || !wait_for_resource_state(
-            resources, *resource_b, bakuon::resource::ResourceState::Retiring, 2U, 1s)) {
-        (void)supervisor.stop();
-        return fail("caller lease release changed the two Consumer-retained lease counts");
-    }
-
     std::array<std::array<bakuon::platform::NativeHandleTransferIdentity, 2>, 2> second{};
     std::array<std::future<std::pair<bakuon::core::Status,
         bakuon::platform::NativeHandleTransferIdentity>>, 4> transfer_jobs;
@@ -261,7 +251,7 @@ int main(int argc, char** argv)
         for (std::size_t consumer_index = 0; consumer_index < 2U; ++consumer_index) {
             transfer_jobs[job_index] = std::async(std::launch::async,
                 [&supervisor, &consumers, &leases, &sources,
-                 &second, resource_index, consumer_index] {
+                 resource_index, consumer_index] {
                     bakuon::platform::NativeHandleTransferIdentity identity;
                     const auto result = supervisor.send_native_handle(
                         consumers[consumer_index].id, *leases[resource_index],
@@ -327,12 +317,14 @@ int main(int argc, char** argv)
         }
     }
 
+    lease_a->release();
+    lease_b->release();
     if (!wait_for_resource_state(
             resources, *resource_a, bakuon::resource::ResourceState::Retiring, 2U, 1s)
         || !wait_for_resource_state(
             resources, *resource_b, bakuon::resource::ResourceState::Retiring, 2U, 1s)) {
         (void)supervisor.stop();
-        return fail("new concurrent transfers did not retain exactly two leases per resource");
+        return fail("caller lease release changed the two new Consumer-retained lease counts");
     }
 
     std::array<std::future<std::pair<bakuon::core::Status,
