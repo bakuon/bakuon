@@ -1,7 +1,6 @@
 #pragma once
 
 #include <bakuon/platform/native_handle_registry.hpp>
-#include <bakuon/resource/resource_registry.hpp>
 
 #include <cstddef>
 #include <cstdint>
@@ -9,6 +8,8 @@
 #include <optional>
 #include <string>
 #include <string_view>
+
+namespace bakuon::resource { class ResourceLease; }
 
 namespace bakuon::supervisor {
 
