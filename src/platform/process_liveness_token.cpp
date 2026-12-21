@@ -38,12 +38,6 @@ constexpr std::intptr_t kChildDescriptor = 198;
     return true;
 }
 
-[[nodiscard]] std::filesystem::path token_path(std::string_view name)
-{
-    return std::filesystem::temp_directory_path()
-        / (std::string{"bakuon-live-"} + std::string{name} + ".token");
-}
-
 } // namespace
 
 core::Status ProcessLivenessToken::create(
@@ -113,10 +107,20 @@ core::Status ProcessLivenessToken::adopt(
         return core::Status::error(core::ErrorCode::Io,
                                    "inherited Worker liveness handle is invalid",
                                    GetLastError());
+    if (!SetHandleInformation(handle, HANDLE_FLAG_INHERIT, 0U))
+        return core::Status::error(core::ErrorCode::Io,
+                                   "failed to prevent liveness handle inheritance",
+                                   GetLastError());
 #else
-    if (::fcntl(static_cast<int>(inherited_handle), F_GETFD) < 0)
+    const int descriptor = static_cast<int>(inherited_handle);
+    const int descriptor_flags = ::fcntl(descriptor, F_GETFD);
+    if (descriptor_flags < 0)
         return core::Status::error(core::ErrorCode::Io,
                                    "inherited Worker liveness descriptor is invalid",
+                                   errno);
+    if (::fcntl(descriptor, F_SETFD, descriptor_flags | FD_CLOEXEC) != 0)
+        return core::Status::error(core::ErrorCode::Io,
+                                   "failed to prevent liveness descriptor inheritance",
                                    errno);
 #endif
     ProcessLivenessToken candidate;
