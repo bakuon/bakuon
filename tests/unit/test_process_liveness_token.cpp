@@ -20,7 +20,8 @@ bool require(bool condition, std::string_view message)
     return condition;
 }
 
-bool run_child(std::string_view executable, std::chrono::milliseconds lifetime)
+bool run_child(std::string_view executable, std::chrono::milliseconds lifetime,
+               bool force_termination)
 {
     const auto token_name = std::string{"liveness-"} + bakuon::platform::make_process_instance_id();
     bakuon::platform::ProcessLivenessToken token;
@@ -45,7 +46,7 @@ bool run_child(std::string_view executable, std::chrono::milliseconds lifetime)
         return false;
     }
 
-    if (lifetime.count() > 1000) {
+    if (force_termination) {
         std::this_thread::sleep_for(std::chrono::milliseconds{50});
         if (!child.terminate())
             return false;
@@ -54,7 +55,7 @@ bool run_child(std::string_view executable, std::chrono::milliseconds lifetime)
     int exit_code{};
     if (!child.wait(5000, exit_code))
         return false;
-    if (lifetime.count() <= 1000 && exit_code != EXIT_SUCCESS)
+    if (!force_termination && exit_code != EXIT_SUCCESS)
         return false;
 
     held = true;
@@ -84,11 +85,11 @@ int main(int argc, char** argv)
         return EXIT_SUCCESS;
     }
 
-    if (!run_child(argv[0], std::chrono::milliseconds{250})) {
+    if (!run_child(argv[0], std::chrono::milliseconds{1500}, false)) {
         std::cerr << "normal Worker exit did not release its inherited liveness token\\n";
         return EXIT_FAILURE;
     }
-    if (!run_child(argv[0], std::chrono::milliseconds{5000})) {
+    if (!run_child(argv[0], std::chrono::milliseconds{5000}, true)) {
         std::cerr << "forced Worker termination did not release its inherited liveness token\\n";
         return EXIT_FAILURE;
     }
