@@ -230,6 +230,14 @@ if(BAKUON_BUILD_TESTS)
     target_link_libraries(bakuon_test_ignore_shutdown_worker
                           PRIVATE bakuon::ipc bakuon::warnings)
 
+    add_executable(bakuon_test_ambiguous_handle_worker apps/worker/main.cpp)
+    target_compile_definitions(
+        bakuon_test_ambiguous_handle_worker
+        PRIVATE BAKUON_TEST_EXIT_AFTER_HANDLE_IMPORT_ON_FIRST_GENERATION=1
+    )
+    target_link_libraries(bakuon_test_ambiguous_handle_worker
+                          PRIVATE bakuon::ipc bakuon::warnings)
+
     add_executable(bakuon-shared-memory-integration
                    tests/integration/test_shared_memory_segment.cpp)
     target_link_libraries(
@@ -310,6 +318,26 @@ if(BAKUON_BUILD_TESTS)
     )
     set_tests_properties(
         bakuon.supervisor.native_handle_transfer.integration
+        PROPERTIES TIMEOUT 30
+    )
+
+    add_executable(bakuon-supervisor-ambiguous-handle-transfer-integration
+                   tests/integration/test_supervisor_ambiguous_handle_transfer.cpp)
+    target_link_libraries(
+        bakuon-supervisor-ambiguous-handle-transfer-integration
+        PRIVATE bakuon::supervisor bakuon::platform bakuon::resource bakuon::warnings
+    )
+    add_dependencies(
+        bakuon-supervisor-ambiguous-handle-transfer-integration
+        bakuon_test_ambiguous_handle_worker
+    )
+    add_test(
+        NAME bakuon.supervisor.ambiguous_handle_transfer.integration
+        COMMAND bakuon-supervisor-ambiguous-handle-transfer-integration
+                $<TARGET_FILE:bakuon_test_ambiguous_handle_worker>
+    )
+    set_tests_properties(
+        bakuon.supervisor.ambiguous_handle_transfer.integration
         PROPERTIES TIMEOUT 30
     )
 
