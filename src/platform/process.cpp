@@ -205,7 +205,9 @@ core::Status Process::launch(const ProcessSpec& spec, Process& out)
     int inherited_source{-1};
     int inherited_original{-1};
     if (has_inherited_handle) {
-        if (spec.child_handle < 3
+        if (spec.inherited_handle
+                > static_cast<std::intptr_t>(std::numeric_limits<int>::max())
+            || spec.child_handle < 3
             || spec.child_handle > static_cast<std::intptr_t>(std::numeric_limits<int>::max())) {
             return core::Status::error(core::ErrorCode::InvalidArgument,
                                        "POSIX child descriptor is outside the supported range");
