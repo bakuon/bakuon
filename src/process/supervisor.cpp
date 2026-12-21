@@ -287,6 +287,7 @@ struct Supervisor::WorkerSession final {
     platform::NativeHandle transfer_target_process;
     std::mutex transfer_send_mutex;
     std::string sideband_endpoint;
+    std::string liveness_token_name;
     std::shared_ptr<ipc::AsyncFramedChannel> channel;
     WorkerInfo info;
     std::string previous_process_instance_id;
@@ -1000,8 +1001,33 @@ void Supervisor::reconnect_monitor(
                 }
                 *std::next(generation_arg) = std::to_string(next_generation);
 
+                const auto liveness_token_name =
+                    std::string{"worker-"} + platform::make_process_instance_id();
+                platform::ProcessLivenessToken liveness_token;
+                auto launch_status = platform::ProcessLivenessToken::create(
+                    liveness_token_name, liveness_token);
+                const auto token_handle_arg = std::find(
+                    spec.arguments.begin(), spec.arguments.end(), "--liveness-token-handle");
+                if (!launch_status || token_handle_arg == spec.arguments.end()
+                    || std::next(token_handle_arg) == spec.arguments.end()) {
+                    (void)invoke_control(executor, [state, session] {
+                        std::lock_guard lock(state->mutex);
+                        const auto worker_it = std::find_if(
+                            state->workers.begin(), state->workers.end(),
+                            [&session](const WorkerInfo& worker) {
+                                return worker.id == session->info.id;
+                            });
+                        if (worker_it != state->workers.end())
+                            (void)transition(*worker_it, WorkerState::Failed);
+                        session->restart_scheduled = false;
+                    });
+                    continue;
+                }
+                spec.inherited_handle = liveness_token.native_handle();
+                spec.child_handle = liveness_token.child_handle();
+                *std::next(token_handle_arg) = std::to_string(spec.child_handle);
+
                 platform::Process replacement;
-                core::Status launch_status;
 #if defined(BAKUON_TEST_FAULT_INJECTION)
                 const auto* failed_worker_id =
                     std::getenv("BAKUON_TEST_FAIL_REPLACEMENT_LAUNCH");
@@ -1049,12 +1075,16 @@ void Supervisor::reconnect_monitor(
                     continue;
                 }
 
+                liveness_token.release_handle();
+                session->liveness_token_name = liveness_token_name;
                 session->process = std::move(replacement);
                 {
                     std::lock_guard transfer_lock(session->transfer_mutex);
                     session->transfer_target_process = std::move(transfer_target);
                 }
                 session->process_spec = spec;
+                session->process_spec.inherited_handle = -1;
+                session->process_spec.child_handle = -1;
                 const auto launch_status_update = invoke_control(
                     executor, [state, session, next_generation] {
                         std::lock_guard lock(state->mutex);
@@ -1225,16 +1255,29 @@ core::Status Supervisor::start(std::string_view worker_executable,
         session->sideband_listener = std::move(*sideband_listener);
         session->sideband_endpoint = sideband_endpoint;
 
-        const platform::ProcessSpec spec{
+        const auto liveness_token_name =
+            std::string{"worker-"} + platform::make_process_instance_id();
+        platform::ProcessLivenessToken liveness_token;
+        status = platform::ProcessLivenessToken::create(liveness_token_name, liveness_token);
+        if (!status)
+            return fail_start(status);
+
+        platform::ProcessSpec spec{
             executable,
             {"--endpoint", endpoint, "--handle-endpoint", sideband_endpoint,
              "--runtime-id", runtime_id,
              "--worker-id", worker_id, "--generation",
              std::to_string(initial_generation)},
             {}};
+        spec.inherited_handle = liveness_token.native_handle();
+        spec.child_handle = liveness_token.child_handle();
+        spec.arguments.insert(spec.arguments.end(),
+            {"--liveness-token-handle", std::to_string(spec.child_handle)});
         status = platform::Process::launch(spec, session->process);
         if (!status)
             return fail_start(status);
+        liveness_token.release_handle();
+        session->liveness_token_name = liveness_token_name;
         auto transfer_target = session->process.duplicate_handle_transfer_target();
 #if defined(_WIN32)
         if (!transfer_target.valid())
@@ -1247,6 +1290,8 @@ core::Status Supervisor::start(std::string_view worker_executable,
             session->transfer_target_process = std::move(transfer_target);
         }
         session->process_spec = spec;
+        session->process_spec.inherited_handle = -1;
+        session->process_spec.child_handle = -1;
         session->restart_policy_config = restart_policy_config_;
         session->restart_policy = RestartPolicy::create(restart_policy_config_);
 
@@ -1511,17 +1556,32 @@ core::Status Supervisor::add_worker(const WorkerSpec& spec)
     session->sideband_listener = std::move(*sideband_listener);
     session->sideband_endpoint = sideband_endpoint;
 
+    const auto liveness_token_name =
+        std::string{"worker-"} + platform::make_process_instance_id();
+    platform::ProcessLivenessToken liveness_token;
+    status = platform::ProcessLivenessToken::create(liveness_token_name, liveness_token);
+    if (!status) {
+        rollback();
+        return status;
+    }
+
     auto process_spec = platform::ProcessSpec{
         spec.executable, spec.arguments, spec.workspace};
     process_spec.arguments.insert(process_spec.arguments.end(),
         {"--endpoint", endpoint, "--handle-endpoint", sideband_endpoint,
          "--runtime-id", state_->runtime_id,
          "--worker-id", spec.id, "--generation", "1"});
+    process_spec.inherited_handle = liveness_token.native_handle();
+    process_spec.child_handle = liveness_token.child_handle();
+    process_spec.arguments.insert(process_spec.arguments.end(),
+        {"--liveness-token-handle", std::to_string(process_spec.child_handle)});
     status = platform::Process::launch(process_spec, session->process);
     if (!status) {
         rollback();
         return status;
     }
+    liveness_token.release_handle();
+    session->liveness_token_name = liveness_token_name;
     auto transfer_target = session->process.duplicate_handle_transfer_target();
 #if defined(_WIN32)
     if (!transfer_target.valid()) {
@@ -1537,6 +1597,8 @@ core::Status Supervisor::add_worker(const WorkerSpec& spec)
     }
 
     session->process_spec = process_spec;
+    session->process_spec.inherited_handle = -1;
+    session->process_spec.child_handle = -1;
     session->restart_policy_config = restart_policy_config_;
     session->restart_policy = RestartPolicy::create(restart_policy_config_);
     session->registration_in_progress = true;
