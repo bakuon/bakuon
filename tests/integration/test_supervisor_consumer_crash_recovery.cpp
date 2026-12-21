@@ -45,28 +45,6 @@ bool terminate_process(unsigned long process_id)
 #endif
 }
 
-bool wait_for_worker_incarnation(
-    bakuon::supervisor::Supervisor& supervisor,
-    std::string_view worker_id,
-    std::uint64_t generation,
-    std::string_view previous_process_instance_id,
-    std::chrono::milliseconds timeout)
-{
-    const auto deadline = std::chrono::steady_clock::now() + timeout;
-    while (std::chrono::steady_clock::now() < deadline) {
-        const auto current = supervisor.worker(worker_id);
-        if (current && current->state == bakuon::supervisor::WorkerState::Ready
-            && current->generation == generation
-            && !current->process_instance_id.empty()
-            && current->process_instance_id != previous_process_instance_id)
-            return true;
-        if (current && current->state == bakuon::supervisor::WorkerState::Failed)
-            return false;
-        std::this_thread::sleep_for(10ms);
-    }
-    return false;
-}
-
 } // namespace
 
 int main(int argc, char** argv)
@@ -175,19 +153,25 @@ int main(int argc, char** argv)
 
     const auto owner_recovery_deadline = std::chrono::steady_clock::now() + 8s;
     std::optional<bakuon::resource::ResourceSnapshot> owner_recovered_resource;
+    bool replacement_owner_ready{};
     while (std::chrono::steady_clock::now() < owner_recovery_deadline) {
         owner_recovered_resource = resources.inspect(*resource_id);
         const auto replacement_owner = supervisor.worker(owner->id);
+        replacement_owner_ready = replacement_owner
+            && replacement_owner->state == bakuon::supervisor::WorkerState::Ready
+            && replacement_owner->generation == owner->generation + 1U
+            && replacement_owner->process_instance_id != owner_process_instance_id;
         if (owner_recovered_resource
             && owner_recovered_resource->state == bakuon::resource::ResourceState::Retiring
-            && replacement_owner && replacement_owner->state == bakuon::supervisor::WorkerState::Ready
-            && replacement_owner->generation == owner->generation + 1U
-            && replacement_owner->process_instance_id != owner_process_instance_id)
+            && owner_recovered_resource->active_leases == 2U
+            && replacement_owner_ready)
             break;
         std::this_thread::sleep_for(10ms);
     }
     if (!owner_recovered_resource
-        || owner_recovered_resource->state != bakuon::resource::ResourceState::Retiring) {
+        || owner_recovered_resource->state != bakuon::resource::ResourceState::Retiring
+        || owner_recovered_resource->active_leases != 2U
+        || !replacement_owner_ready) {
         (void)supervisor.stop();
         return fail("confirmed Owner reap did not retire the Owner-owned resource");
     }
