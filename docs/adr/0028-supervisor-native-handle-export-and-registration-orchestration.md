@@ -19,7 +19,7 @@ The registration ACK must not activate a transfer merely because its identity an
 - Allocate a non-zero Supervisor-wide transfer ID that never wraps.
 - Duplicate the session sideband transport under its session mutex so a concurrent process-reap cleanup cannot invalidate the in-flight send descriptor.
 - Create the registration Envelope first and store its non-zero message ID in the Pending transfer snapshot before sending any native handle.
-- Send the handle through the dedicated sideband transport. Windows opens the target process with PROCESS_DUP_HANDLE inside Platform HandleBroker; POSIX transfers with SCM_RIGHTS and does not use the PID.
+- Each Worker launch captures a duplicate of the original OS process handle in its WorkerSession. The send path duplicates that retained process handle under a session mutex, avoiding a PID lookup/reuse race. Windows uses the process handle with PROCESS_DUP_HANDLE; POSIX transfers with SCM_RIGHTS and does not require a target process handle.
 - Only after the sideband send succeeds, enqueue the typed registration request with `AsyncFramedChannel::async_request()`. The request's message ID is the pending request key and its ACK correlation ID must match exactly.
 - Activate only after validating the correlated ACK against Runtime ID, Supervisor Process Instance ID, Worker Process Instance ID, Worker ID/Generation, Resource ID/Generation, Transfer ID, Handle Kind and Access Mask.
 - A typed receiver rejection marks the pending record Failed. A timeout, disconnect, malformed ACK or send ambiguity marks it Unknown; it is not reported as success.
