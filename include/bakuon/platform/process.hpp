@@ -1,5 +1,6 @@
 #pragma once
 #include <bakuon/core/result.hpp>
+#include <bakuon/platform/native_handle.hpp>
 
 #include <memory>
 #include <string>
@@ -31,6 +32,7 @@ public:
     [[nodiscard]] core::Status        wait(int timeout_ms, int& exit_code) noexcept;
     [[nodiscard]] bool                valid() const noexcept;
     [[nodiscard]] unsigned long       pid() const noexcept;
+    [[nodiscard]] NativeHandle duplicate_handle_transfer_target() const noexcept;
 
 private:
     struct Impl;
