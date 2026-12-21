@@ -2448,7 +2448,7 @@ core::Status Supervisor::send_native_handle(
         return core::Status::error(core::ErrorCode::InvalidArgument,
                                    "native handle transfer arguments are invalid");
     }
-    if (!export_lease
+    if (!state_->resource_registry.owns_lease(export_lease)
         || !resource::contains_permissions(export_lease.permissions(),
                                             resource::Permission::Export)
         || !export_lease.resource_id().valid()) {
