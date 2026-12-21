@@ -1,4 +1,5 @@
 #include <bakuon/process/native_handle_transfer_registry.hpp>
+#include <bakuon/resource/resource_registry.hpp>
 
 #include <map>
 #include <mutex>
