@@ -49,6 +49,13 @@ public:
         const HandleTransferMetadata& metadata,
         HandleBrokerError& error) noexcept;
 
+    [[nodiscard]] static std::optional<HandleTransferReceipt> send_tracked_to_process(
+        const NativeHandle& transport,
+        const NativeHandle& source,
+        unsigned long target_process_id,
+        const HandleTransferMetadata& metadata,
+        HandleBrokerError& error) noexcept;
+
     [[nodiscard]] static bool send(
         const NativeHandle& transport,
         const NativeHandle& source,
