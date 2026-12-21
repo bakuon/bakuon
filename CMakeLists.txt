@@ -158,6 +158,11 @@ if(BAKUON_BUILD_TESTS)
     add_test(NAME bakuon.supervisor.recovery_manifest COMMAND bakuon-recovery-manifest-tests)
     set_tests_properties(bakuon.supervisor.recovery_manifest PROPERTIES TIMEOUT 10)
 
+    add_executable(bakuon-process-identity-tests tests/unit/test_process_identity.cpp)
+    target_link_libraries(bakuon-process-identity-tests PRIVATE bakuon::platform bakuon::warnings)
+    add_test(NAME bakuon.platform.process_identity COMMAND bakuon-process-identity-tests)
+    set_tests_properties(bakuon.platform.process_identity PROPERTIES TIMEOUT 10)
+
     add_executable(bakuon-runtime-lock-tests tests/unit/test_runtime_lock.cpp)
     target_link_libraries(bakuon-runtime-lock-tests PRIVATE bakuon::platform bakuon::warnings)
     add_test(NAME bakuon.platform.runtime_lock COMMAND bakuon-runtime-lock-tests)
