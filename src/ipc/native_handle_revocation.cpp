@@ -156,9 +156,12 @@ core::Status handle_native_handle_register(
         return core::Status::ok();
     }
 
+    const platform::HandleTransferMetadata expected_metadata{
+        wire_identity.resource_id(), wire_identity.generation(), body.handle_kind(),
+        body.access_mask(), wire_identity.transfer_id()};
     platform::NativeHandleRegistryError error{};
     const auto received_identity = registry.receive_and_register(
-        sideband_transport, process_instance_id, error);
+        sideband_transport, process_instance_id, expected_metadata, error);
     if (!received_identity) {
         if (error == platform::NativeHandleRegistryError::DuplicateTransfer) {
             ack->set_result(protocol::v1::NativeHandleRegisterAck::DUPLICATE_TRANSFER);
