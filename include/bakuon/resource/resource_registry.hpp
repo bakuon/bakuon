@@ -115,6 +115,7 @@ public:
     [[nodiscard]] RecoveryReport recover_process(std::string_view dead_process_instance_id);
     [[nodiscard]] std::optional<ResourceSnapshot> inspect(ResourceId id) const;
     [[nodiscard]] std::size_t active_resource_count() const;
+    [[nodiscard]] bool owns_lease(const ResourceLease& lease) const noexcept;
 
 private:
     std::shared_ptr<detail::RegistryState> state_;
