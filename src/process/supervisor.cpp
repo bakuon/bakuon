@@ -908,7 +908,7 @@ void Supervisor::reconnect_monitor(
                 *std::next(sideband_arg) = sideband_endpoint;
                 session->sideband_listener = std::move(*sideband_listener);
                 session->sideband_endpoint = sideband_endpoint;
-                   {
+                {
                     std::lock_guard sideband_lock(session->sideband_mutex);
                     session->sideband_transport.reset();
                 }
