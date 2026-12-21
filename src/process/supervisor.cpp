@@ -215,6 +215,7 @@ struct Supervisor::WorkerSession final {
     std::optional<platform::NativeHandleSidebandListener> sideband_listener;
     std::optional<platform::NativeHandle> sideband_transport;
     std::mutex transfer_mutex;
+    platform::NativeHandle transfer_target_process;
     std::mutex transfer_send_mutex;
     std::string sideband_endpoint;
     std::shared_ptr<ipc::AsyncFramedChannel> channel;
