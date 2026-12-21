@@ -601,9 +601,19 @@ void Supervisor::reconnect_monitor(
                 channel_identity.role = role;
                 auto start_status = channel->start(
                     [weak_state, weak_executor, weak_session, channel_identity, channel_epoch](
-                        core::Status read_status, protocol::v1::Envelope) {
-                        if (read_status)
+                        core::Status read_status, protocol::v1::Envelope message) {
+                        if (read_status) {
+                            if (message.has_native_handle_register_ack()) {
+                                const auto callback_state = weak_state.lock();
+                                if (callback_state) {
+                                    static_cast<void>(consume_native_handle_registration_ack(
+                                        callback_state->native_handle_transfers, message,
+                                        callback_state->runtime_id,
+                                        callback_state->supervisor_process_id, channel_identity));
+                                }
+                            }
                             return;
+                        }
                         const auto callback_state = weak_state.lock();
                         const auto callback_executor = weak_executor.lock();
                         const auto callback_session = weak_session.lock();
@@ -1223,9 +1233,19 @@ core::Status Supervisor::start(std::string_view worker_executable,
         const auto channel_epoch = session->channel_epoch;
         status = session->channel->start(
             [weak_state, weak_executor, weak_session, identity, channel_epoch](
-                core::Status read_status, protocol::v1::Envelope) {
-                if (read_status)
+                core::Status read_status, protocol::v1::Envelope message) {
+                if (read_status) {
+                    if (message.has_native_handle_register_ack()) {
+                        const auto callback_state = weak_state.lock();
+                        if (callback_state) {
+                            static_cast<void>(consume_native_handle_registration_ack(
+                                callback_state->native_handle_transfers, message,
+                                callback_state->runtime_id,
+                                callback_state->supervisor_process_id, identity));
+                        }
+                    }
                     return;
+                }
                 const auto state = weak_state.lock();
                 const auto executor = weak_executor.lock();
                 const auto callback_session = weak_session.lock();
@@ -1494,9 +1514,19 @@ core::Status Supervisor::add_worker(const WorkerSpec& spec)
     const auto channel_epoch = session->channel_epoch;
     status = session->channel->start(
         [weak_state, weak_executor, weak_session, identity, channel_epoch](
-            core::Status read_status, protocol::v1::Envelope) {
-            if (read_status)
+            core::Status read_status, protocol::v1::Envelope message) {
+            if (read_status) {
+                if (message.has_native_handle_register_ack()) {
+                    const auto callback_state = weak_state.lock();
+                    if (callback_state) {
+                        static_cast<void>(consume_native_handle_registration_ack(
+                            callback_state->native_handle_transfers, message,
+                            callback_state->runtime_id,
+                            callback_state->supervisor_process_id, identity));
+                    }
+                }
                 return;
+            }
             const auto callback_state = weak_state.lock();
             const auto callback_executor = weak_executor.lock();
             const auto callback_session = weak_session.lock();
