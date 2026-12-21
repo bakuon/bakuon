@@ -4,6 +4,7 @@
 #include <chrono>
 #include <cstdlib>
 #include <iostream>
+#include <optional>
 #include <string_view>
 #include <thread>
 
@@ -20,7 +21,7 @@ using namespace std::chrono_literals;
 
 int fail(std::string_view message)
 {
-    std::cerr << "FAIL: " << message << '\\n';
+    std::cerr << "FAIL: " << message << '\n';
     return EXIT_FAILURE;
 }
 
@@ -115,6 +116,6 @@ int main(int argc, char** argv)
         || snapshot->state != bakuon::supervisor::NativeHandleTransferState::ProcessExited)
         return fail("confirmed Worker reap did not reclaim its transferred handle record");
 
-    std::cout << "Supervisor multiprocess native handle transfer passed\\n";
+    std::cout << "Supervisor multiprocess native handle transfer passed\n";
     return EXIT_SUCCESS;
 }
