@@ -2590,7 +2590,7 @@ core::Status Supervisor::send_native_handle(
     }
 
     const auto weak_state = std::weak_ptr<SharedState>{state_};
-    const auto send_status = session->channel->async_request(
+    const auto send_status = channel->async_request(
         request, acknowledgement_timeout,
         [weak_state, identity, worker_identity, runtime_id, supervisor_id](
             core::Status result, protocol::v1::Envelope acknowledgement) mutable {
