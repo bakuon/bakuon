@@ -389,6 +389,23 @@ if(BAKUON_BUILD_TESTS)
         PROPERTIES TIMEOUT 35
     )
 
+    add_executable(bakuon-supervisor-multi-owner-transfer-revoke-stress
+                   tests/integration/test_supervisor_multi_owner_transfer_revoke_stress.cpp)
+    target_link_libraries(
+        bakuon-supervisor-multi-owner-transfer-revoke-stress
+        PRIVATE bakuon::supervisor bakuon::platform bakuon::resource bakuon::warnings
+    )
+    add_dependencies(bakuon-supervisor-multi-owner-transfer-revoke-stress bakuon_worker)
+    add_test(
+        NAME bakuon.supervisor.multi_owner_transfer_revoke_stress.integration
+        COMMAND bakuon-supervisor-multi-owner-transfer-revoke-stress
+                $<TARGET_FILE:bakuon_worker>
+    )
+    set_tests_properties(
+        bakuon.supervisor.multi_owner_transfer_revoke_stress.integration
+        PROPERTIES TIMEOUT 45
+    )
+
     add_executable(bakuon-memory-slot-recovery-integration
                    tests/integration/test_shared_memory_slot_recovery.cpp)
     target_link_libraries(
