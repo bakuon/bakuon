@@ -2,6 +2,7 @@
 #include <bakuon/core/result.hpp>
 #include <bakuon/platform/native_handle.hpp>
 
+#include <cstdint>
 #include <memory>
 #include <string>
 #include <vector>
