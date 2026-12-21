@@ -1,6 +1,7 @@
 #include <bakuon/process/recovery_manifest.hpp>
 
 #include <algorithm>
+#include <atomic>
 #include <array>
 #include <cstddef>
 #include <cstdint>
@@ -11,6 +12,9 @@
 #include <string_view>
 #include <system_error>
 #include <utility>
+#if !defined(_WIN32)
+#    include <cstdio>
+#endif
 
 #if defined(_WIN32)
 #    define NOMINMAX
@@ -126,7 +130,7 @@ private:
            });
 }
 
-[[nodiscard]] bool validate(const RecoveryManifest& manifest) noexcept
+[[nodiscard]] bool validate(const RecoveryManifest& manifest)
 {
     if (manifest.version != kVersion || !valid_name(manifest.runtime_instance_id)
         || !valid_name(manifest.supervisor_process_identity)
@@ -234,11 +238,20 @@ private:
 }
 
 #if defined(_WIN32)
+[[nodiscard]] std::filesystem::path make_temporary_path(
+    const std::filesystem::path& path)
+{
+    static std::atomic_uint64_t sequence{};
+    auto temporary = path;
+    temporary += ".tmp-" + std::to_string(GetCurrentProcessId()) + "-"
+                 + std::to_string(sequence.fetch_add(1U, std::memory_order_relaxed));
+    return temporary;
+}
+
 [[nodiscard]] core::Status write_atomically(
     const std::filesystem::path& path, std::span<const std::byte> bytes)
 {
-    auto temporary = path;
-    temporary += L".tmp";
+    const auto temporary = make_temporary_path(path);
     HANDLE file = CreateFileW(temporary.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_NEW,
                               FILE_ATTRIBUTE_NORMAL, nullptr);
     if (file == INVALID_HANDLE_VALUE)
@@ -279,11 +292,20 @@ private:
     return core::Status::ok();
 }
 #else
+[[nodiscard]] std::filesystem::path make_temporary_path(
+    const std::filesystem::path& path)
+{
+    static std::atomic_uint64_t sequence{};
+    auto temporary = path;
+    temporary += ".tmp-" + std::to_string(static_cast<unsigned long>(::getpid())) + "-"
+                 + std::to_string(sequence.fetch_add(1U, std::memory_order_relaxed));
+    return temporary;
+}
+
 [[nodiscard]] core::Status write_atomically(
     const std::filesystem::path& path, std::span<const std::byte> bytes)
 {
-    auto temporary = path;
-    temporary += ".tmp";
+    const auto temporary = make_temporary_path(path);
     const int descriptor = ::open(temporary.c_str(), O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC,
                                   S_IRUSR | S_IWUSR);
     if (descriptor < 0)
