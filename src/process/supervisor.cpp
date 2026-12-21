@@ -2401,6 +2401,7 @@ core::Status Supervisor::send_native_handle(
     platform::NativeHandleTransferIdentity& transfer_identity,
     std::chrono::milliseconds acknowledgement_timeout)
 {
+    transfer_identity = {};
     if (worker_id.empty() || !source.valid() || handle_kind == 0U
         || access_mask == 0U || acknowledgement_timeout.count() <= 0) {
         return core::Status::error(core::ErrorCode::InvalidArgument,
@@ -2499,11 +2500,27 @@ core::Status Supervisor::send_native_handle(
     body->set_access_mask(metadata.access_mask);
 
     NativeHandleTransferError transfer_error{};
-    if (!state_->native_handle_transfers.begin(
-            identity, metadata, worker_identity.id, worker_identity.generation,
-            transfer_error, request.message_id())) {
-        return core::Status::error(core::ErrorCode::AlreadyExists,
-                                   to_string(transfer_error));
+    {
+        std::lock_guard lock(state_->mutex);
+        const auto* current_worker = find_worker(
+            state_->workers, worker_identity.id, worker_identity.generation,
+            worker_identity.process_instance_id);
+        const bool session_current = std::ranges::any_of(
+            state_->sessions, [&session](const auto& candidate) {
+                return candidate == session;
+            });
+        if (!state_->running || !session_current || session->process_reaped
+            || session->channel != channel || current_worker == nullptr
+            || current_worker->state != WorkerState::Ready || !current_worker->ready) {
+            return core::Status::error(core::ErrorCode::Cancelled,
+                                       "target Worker changed before handle transfer began");
+        }
+        if (!state_->native_handle_transfers.begin(
+                identity, metadata, worker_identity.id, worker_identity.generation,
+                transfer_error, request.message_id())) {
+            return core::Status::error(core::ErrorCode::AlreadyExists,
+                                       to_string(transfer_error));
+        }
     }
 
     const auto receipt = platform::HandleBroker::send_tracked_to_process(
