@@ -76,6 +76,11 @@ public:
         const NativeHandle& transport,
         std::string_view process_instance_id,
         NativeHandleRegistryError& error);
+    [[nodiscard]] std::optional<NativeHandleTransferIdentity> receive_and_register(
+        const NativeHandle& transport,
+        std::string_view process_instance_id,
+        const HandleTransferMetadata& expected_metadata,
+        NativeHandleRegistryError& error);
 
     [[nodiscard]] std::optional<NativeHandleBorrow> acquire(
         const NativeHandleTransferIdentity& identity,
