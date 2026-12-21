@@ -23,6 +23,7 @@ The registration ACK must not activate a transfer merely because its identity an
 - Only after the sideband send succeeds, enqueue the typed registration request with `AsyncFramedChannel::async_request()`. The request's message ID is the pending request key and its ACK correlation ID must match exactly.
 - Activate only after validating the correlated ACK against Runtime ID, Supervisor Process Instance ID, Worker Process Instance ID, Worker ID/Generation, Resource ID/Generation, Transfer ID, Handle Kind and Access Mask.
 - A typed receiver rejection marks the pending record Failed. A timeout, disconnect, malformed ACK or send ambiguity marks it Unknown; it is not reported as success.
+- The transfer registry retains a duplicate Export ResourceLease while the transfer is Pending, Active, Revoking or Unknown. It releases that lease only after a typed terminal failure/release or confirmed target-process reap, so caller release cannot invalidate a resource still referenced by the receiver.
 - A sideband send failure before the registration request is queued cancels the Pending record.
 - Confirmed process wait/reap remains the fallback cleanup for all non-terminal transfers owned by that exact Process Instance ID.
 
@@ -33,6 +34,6 @@ The registration result enum values use a `REGISTER_RESULT_` prefix. The generic
 ## Validation
 
 - Unit tests verify the transfer registry retains the expected registration request message ID. The multiprocess integration test also rejects Read-only leases and Export leases issued by a separate ResourceRegistry with the same Resource ID/Generation.
-- A true Supervisor/Worker multiprocess integration test exports a pipe handle, waits for the exact registration ACK to activate the transfer, then verifies confirmed-reap cleanup.
+- A true Supervisor/Worker multiprocess integration test exports a pipe handle, waits for the exact registration ACK to activate the transfer, releases the caller's lease and verifies the transfer-owned lease remains, then verifies confirmed-reap cleanup releases it.
 - Linux GCC, Linux Clang, Windows MSVC and macOS Apple Clang CI remain required.
 - Cooperative public revoke orchestration, revocation multiprocess tests, and the complete P0.6e crash/stress acceptance matrix remain follow-up work.
