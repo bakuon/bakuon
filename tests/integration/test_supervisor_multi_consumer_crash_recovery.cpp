@@ -267,8 +267,23 @@ int main(int argc, char** argv)
         return fail("Consumer B fault exit was not recovered after confirmed reap");
     }
 
-    const auto replacement_consumer_b = supervisor.worker(consumer_b->id);
-    const auto final_resource = resources.inspect(*resource_id);
+    const auto consumer_b_recovery_deadline = std::chrono::steady_clock::now() + 8s;
+    auto replacement_consumer_b = supervisor.worker(consumer_b->id);
+    auto final_resource = resources.inspect(*resource_id);
+    while (std::chrono::steady_clock::now() < consumer_b_recovery_deadline) {
+        replacement_consumer_b = supervisor.worker(consumer_b->id);
+        final_resource = resources.inspect(*resource_id);
+        const bool replacement_ready = replacement_consumer_b
+            && replacement_consumer_b->state == bakuon::supervisor::WorkerState::Ready
+            && replacement_consumer_b->generation == consumer_b->generation + 1U
+            && replacement_consumer_b->process_instance_id != consumer_b_process_instance_id;
+        const bool resource_destroyed = final_resource
+            && final_resource->state == bakuon::resource::ResourceState::Destroyed
+            && final_resource->active_leases == 0U;
+        if (replacement_ready && resource_destroyed)
+            break;
+        std::this_thread::sleep_for(10ms);
+    }
     if (!replacement_consumer_b
         || replacement_consumer_b->state != bakuon::supervisor::WorkerState::Ready
         || replacement_consumer_b->generation != consumer_b->generation + 1U
