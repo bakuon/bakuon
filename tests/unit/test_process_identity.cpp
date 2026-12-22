@@ -13,6 +13,23 @@ int main(int argc, char** argv)
         return EXIT_SUCCESS;
     }
 
+    std::string current_identity;
+    const auto current_status =
+        bakuon::platform::current_process_identity(current_identity);
+    if (!current_status || current_identity.empty()) {
+        std::cerr << "failed to query current process identity\\n";
+        return EXIT_FAILURE;
+    }
+
+    std::this_thread::sleep_for(std::chrono::milliseconds{50});
+    std::string repeated_current_identity;
+    const auto repeated_current_status =
+        bakuon::platform::current_process_identity(repeated_current_identity);
+    if (!repeated_current_status || current_identity != repeated_current_identity) {
+        std::cerr << "current process identity changed during one process incarnation\\n";
+        return EXIT_FAILURE;
+    }
+
     bakuon::platform::ProcessSpec spec;
     spec.executable = argv[0];
     spec.arguments.emplace_back("--child");
