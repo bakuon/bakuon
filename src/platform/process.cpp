@@ -426,17 +426,23 @@ core::Status Process::identity_for_pid(unsigned long pid, std::string& value)
         | static_cast<std::uint64_t>(creation_time.dwLowDateTime);
     value = "win:" + std::to_string(pid) + ":" + std::to_string(ticks);
 #elif defined(__APPLE__)
+    if (pid > static_cast<unsigned long>(std::numeric_limits<int>::max()))
+        return core::Status::error(core::ErrorCode::InvalidArgument,
+                                   "process ID exceeds the macOS PID range");
     proc_bsdinfo info{};
+    errno = 0;
     const int bytes = proc_pidinfo(static_cast<int>(pid), PROC_PIDTBSDINFO, 0,
                                    &info, static_cast<int>(sizeof(info)));
     if (bytes != static_cast<int>(sizeof(info)))
-        return core::Status::error(bytes == 0 ? core::ErrorCode::NotFound : core::ErrorCode::Io,
+        return core::Status::error(bytes == 0 && errno == ESRCH
+                                       ? core::ErrorCode::NotFound : core::ErrorCode::Io,
                                    "failed to query macOS process identity", errno);
     value = "macos:" + std::to_string(pid) + ":"
         + std::to_string(info.pbi_start_tvsec) + ":"
         + std::to_string(info.pbi_start_tvusec);
 #else
     const auto path = std::string{"/proc/"} + std::to_string(pid) + "/stat";
+    errno = 0;
     std::ifstream stat_file(path);
     std::string stat_line;
     if (!stat_file || !std::getline(stat_file, stat_line))
