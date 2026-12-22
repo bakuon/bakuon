@@ -4,7 +4,9 @@
 #include <bakuon/process/recovery_manifest.hpp>
 #include <bakuon/process/supervisor.hpp>
 
+#include <charconv>
 #include <chrono>
+#include <cstdint>
 #include <cstdlib>
 #include <filesystem>
 #include <iostream>
@@ -25,7 +27,18 @@ namespace {
 
 int main(int argc, char** argv)
 {
-    if (argc == 2 && std::string_view{argv[1]} == "--recovery-child") {
+    if (argc == 3 && std::string_view{argv[1]} == "--recovery-child") {
+        std::intptr_t inherited_handle{};
+        const std::string_view handle_text{argv[2]};
+        const auto parsed = std::from_chars(
+            handle_text.data(), handle_text.data() + handle_text.size(), inherited_handle);
+        if (parsed.ec != std::errc{} || parsed.ptr != handle_text.data() + handle_text.size())
+            return EXIT_FAILURE;
+        bakuon::platform::ProcessLivenessToken child_token;
+        const auto adopt_status = bakuon::platform::ProcessLivenessToken::adopt(
+            inherited_handle, child_token);
+        if (!adopt_status)
+            return EXIT_FAILURE;
         std::this_thread::sleep_for(std::chrono::milliseconds{100});
         return EXIT_SUCCESS;
     }
@@ -96,7 +109,6 @@ int main(int argc, char** argv)
     status = bakuon::platform::ProcessLivenessToken::create(token_name, token);
     if (!require(static_cast<bool>(status), "failed to create recovery liveness token"))
         return EXIT_FAILURE;
-    token.release_handle();
 
     std::error_code path_error;
     const auto self_executable = std::filesystem::absolute(argv[0], path_error);
@@ -105,10 +117,14 @@ int main(int argc, char** argv)
 
     bakuon::platform::Process child;
     bakuon::platform::ProcessSpec child_spec{
-        self_executable.string(), {"--recovery-child"}, {}};
+        self_executable.string(),
+        {"--recovery-child", std::to_string(token.child_handle())}, {}};
+    child_spec.inherited_handle = token.native_handle();
+    child_spec.child_handle = token.child_handle();
     status = bakuon::platform::Process::launch(child_spec, child);
     if (!require(static_cast<bool>(status), "failed to launch terminated Worker fixture"))
         return EXIT_FAILURE;
+    token.release_handle();
 
     std::string child_identity;
     status = child.identity(child_identity);
