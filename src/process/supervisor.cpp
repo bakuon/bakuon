@@ -1116,8 +1116,9 @@ void Supervisor::reconnect_monitor(
                 spec.child_handle = liveness_token.child_handle();
                 *std::next(token_handle_arg) = std::to_string(spec.child_handle);
 
-                status = record_pending_worker(state, session->info.id, liveness_token_name);
-                if (!status) {
+                launch_status = record_pending_worker(
+                    state, session->info.id, liveness_token_name);
+                if (!launch_status) {
                     liveness_token.release_handle();
                     static_cast<void>(
                         platform::ProcessLivenessToken::remove(liveness_token_name));
