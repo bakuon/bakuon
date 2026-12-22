@@ -506,7 +506,7 @@ template <typename State>
     const auto found = std::find_if(
         state->manifest.shared_memory_names.begin(),
         state->manifest.shared_memory_names.end(),
-        [name](const std::string& candidate) { return candidate == name; });
+        [name](const std::string& candidate) { return candidate.compare(name) == 0; });
     if (found == state->manifest.shared_memory_names.end())
         return core::Status::ok();
 
