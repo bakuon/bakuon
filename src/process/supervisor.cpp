@@ -1445,7 +1445,8 @@ core::Status Supervisor::start(std::string_view worker_executable,
         if (!status) {
             liveness_token.release_handle();
             static_cast<void>(platform::ProcessLivenessToken::remove(liveness_token_name));
-            return fail_start(status);
+            const auto manifest_status = remove_worker_record(state_, worker_id);
+            return fail_start(manifest_status ? status : manifest_status);
         }
         status = platform::Process::launch(spec, session->process);
         if (!status) {
@@ -1709,11 +1710,13 @@ core::Status Supervisor::add_worker(const WorkerSpec& spec)
     const auto rollback = [this, session, worker_id = spec.id] {
         if (session->channel)
             session->channel->close();
+        bool process_reaped = !session->process.valid();
         if (session->process.valid()) {
             if (session->process.running())
                 static_cast<void>(session->process.terminate());
             int exit_code{};
             const auto wait_status = session->process.wait(kForcedShutdownMs, exit_code);
+            process_reaped = static_cast<bool>(wait_status);
             if (wait_status && !session->liveness_token_name.empty()) {
                 static_cast<void>(platform::ProcessLivenessToken::remove(
                     session->liveness_token_name));
@@ -1721,6 +1724,8 @@ core::Status Supervisor::add_worker(const WorkerSpec& spec)
             }
         }
         session->process = platform::Process{};
+        if (process_reaped)
+            static_cast<void>(remove_worker_record(state_, worker_id));
         if (control_executor_) {
             (void)invoke_control(control_executor_, [state = state_, worker_id] {
                 std::lock_guard lock(state->mutex);
