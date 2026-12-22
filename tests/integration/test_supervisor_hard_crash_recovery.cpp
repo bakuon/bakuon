@@ -6,6 +6,7 @@
 #include <bakuon/process/supervisor.hpp>
 
 #include <chrono>
+#include <cstdint>
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
