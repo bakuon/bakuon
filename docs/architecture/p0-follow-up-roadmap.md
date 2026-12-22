@@ -339,3 +339,6 @@ P0.6a 的设计边界记录于 [ADR 0012](../adr/0012-shared-memory-segment-abi.
 
 
 **当前实现切片（PID 到 OS 进程实例身份查询）：** 新增 `Process::identity_for_pid()`，可在 Windows/Linux/macOS 根据 PID 查询 OS process-incarnation identity，并与 `Process::identity()` 的进程句柄查询结果进行回归比对。该接口只提供 PID 复用防护所需的身份查询基础，不发送终止信号、不等待进程退出，也不构成 Worker 终止证明；Supervisor 对非空旧 Worker Manifest 仍保持 fail-closed。
+
+
+**当前实现切片（Worker 进程终止联合确认）：** 新增平台层 `wait_for_worker_termination()`，以 Manifest 中记录的 PID、OS process-incarnation identity 和 liveness token name 为输入。只有记录的进程实例不再存在且 token 对象仍存在但已释放时才返回成功；PID 已复用但 token 仍被持有时继续等待，身份查询错误、token 缺失/探测失败或超时均失败关闭。Windows 通过带 SYNCHRONIZE 权限的进程句柄识别已退出实例；POSIX 等待进程身份消失与继承 token 锁释放。新增真实子进程单元测试覆盖身份不匹配但 token 仍持有时不得误判，以及进程退出/reap 后联合确认成功。该切片尚未接入替代 Supervisor 的 Manifest 启动恢复路径，不发送终止信号、不清理共享内存；下一切片再把该证明接入启动 fail-closed 流程。
