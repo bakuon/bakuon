@@ -349,14 +349,16 @@ struct Supervisor::SharedState final {
     process::RecoveryManifest manifest;
 };
 
-[[nodiscard]] core::Status persist_manifest(const std::shared_ptr<Supervisor::SharedState>& state)
+template <typename State>
+[[nodiscard]] core::Status persist_manifest(const std::shared_ptr<State>& state)
 {
     std::lock_guard lock(state->manifest_mutex);
     return process::RecoveryManifestStore::save(state->manifest_path, state->manifest);
 }
 
+template <typename State>
 [[nodiscard]] core::Status record_pending_worker(
-    const std::shared_ptr<Supervisor::SharedState>& state,
+    const std::shared_ptr<State>& state,
     std::string_view worker_id, std::string_view liveness_token_name)
 {
     std::lock_guard lock(state->manifest_mutex);
@@ -368,8 +370,9 @@ struct Supervisor::SharedState final {
     return process::RecoveryManifestStore::save(state->manifest_path, state->manifest);
 }
 
+template <typename State>
 [[nodiscard]] core::Status complete_worker_record(
-    const std::shared_ptr<Supervisor::SharedState>& state,
+    const std::shared_ptr<State>& state,
     std::string_view worker_id, std::string_view process_instance_id,
     std::string_view process_identity)
 {
@@ -386,8 +389,9 @@ struct Supervisor::SharedState final {
     return process::RecoveryManifestStore::save(state->manifest_path, state->manifest);
 }
 
+template <typename State>
 [[nodiscard]] core::Status remove_worker_record(
-    const std::shared_ptr<Supervisor::SharedState>& state, std::string_view worker_id)
+    const std::shared_ptr<State>& state, std::string_view worker_id)
 {
     std::lock_guard lock(state->manifest_mutex);
     std::erase_if(state->manifest.workers, [worker_id](const auto& record) {
@@ -2729,6 +2733,11 @@ core::Status Supervisor::stop()
                     first_error = token_status;
                 else if (token_status)
                     session->liveness_token_name.clear();
+            }
+            if (session->process_reaped && first_error) {
+                const auto manifest_status = remove_worker_record(state_, session->info.id);
+                if (!manifest_status)
+                    first_error = manifest_status;
             }
             continue;
         }
