@@ -141,10 +141,16 @@ private:
     std::set<std::string_view> worker_ids;
     std::set<std::string_view> process_ids;
     for (const auto& worker : manifest.workers) {
-        if (!valid_name(worker.worker_id) || !valid_name(worker.process_instance_id)
-            || !valid_name(worker.process_identity) || !valid_name(worker.liveness_token_name)
+        const bool pending_launch = worker.process_instance_id.empty()
+            && worker.process_identity.empty();
+        if (!valid_name(worker.worker_id)
+            || (!pending_launch
+                && (!valid_name(worker.process_instance_id)
+                    || !valid_name(worker.process_identity)))
+            || worker.process_instance_id.empty() != worker.process_identity.empty()
+            || !valid_name(worker.liveness_token_name)
             || !worker_ids.insert(worker.worker_id).second
-            || !process_ids.insert(worker.process_instance_id).second)
+            || (!pending_launch && !process_ids.insert(worker.process_instance_id).second))
             return false;
     }
 
