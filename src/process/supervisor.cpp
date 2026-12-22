@@ -2446,6 +2446,10 @@ core::Status Supervisor::unregister_buffer_pool_session(std::string_view session
     if (!session->second->process_instance_ids.empty())
         return core::Status::error(core::ErrorCode::Backpressure,
                                    "Buffer Pool session still has attached processes");
+    if (!state_->running) {
+        state_->buffer_pool_sessions.erase(session);
+        return core::Status::ok();
+    }
     const auto segment_name = session->second->segment_name;
     state_->buffer_pool_sessions.erase(session);
     const bool still_referenced =
@@ -2603,6 +2607,10 @@ core::Status Supervisor::unregister_mpsc_event_queue_session(std::string_view se
     if (!session->second->process_instance_ids.empty())
         return core::Status::error(core::ErrorCode::Backpressure,
                                    "MPSC Event Queue session still has attached processes");
+    if (!state_->running) {
+        state_->mpsc_event_queue_sessions.erase(session);
+        return core::Status::ok();
+    }
     const auto segment_name = session->second->segment_name;
     state_->mpsc_event_queue_sessions.erase(session);
     const bool still_referenced =
