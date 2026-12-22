@@ -32,11 +32,11 @@ int main()
 
     bakuon::process::RecoveryManifest manifest;
     manifest.runtime_instance_id = "runtime-001";
-    manifest.supervisor_process_identity = "pid-100-start-200";
+    manifest.supervisor_process_identity = "linux:100:200";
     manifest.workers.push_back({
         .worker_id = "renderer-0",
         .process_instance_id = "process-001",
-        .process_identity = "pid-101-start-201",
+        .process_identity = "linux:101:201",
         .liveness_token_name = "token-001"});
     manifest.shared_memory_names = {"/bakuon-0123456789abcdef"};
 
@@ -68,7 +68,7 @@ int main()
                 && loaded->workers.front().process_identity.empty(),
             "pending Worker launch record did not round-trip");
 
-    pending_manifest.workers.front().process_identity = "pid-101-start-201";
+    pending_manifest.workers.front().process_identity = "linux:101:201";
     const auto incomplete_status =
         bakuon::process::RecoveryManifestStore::save(path, pending_manifest);
     require(!incomplete_status,
