@@ -17,7 +17,7 @@ int main(int argc, char** argv)
     const auto current_status =
         bakuon::platform::current_process_identity(current_identity);
     if (!current_status || current_identity.empty()) {
-        std::cerr << "failed to query current process identity\\n";
+        std::cerr << "failed to query current process identity\n";
         return EXIT_FAILURE;
     }
 
@@ -26,7 +26,7 @@ int main(int argc, char** argv)
     const auto repeated_current_status =
         bakuon::platform::current_process_identity(repeated_current_identity);
     if (!repeated_current_status || current_identity != repeated_current_identity) {
-        std::cerr << "current process identity changed during one process incarnation\\n";
+        std::cerr << "current process identity changed during one process incarnation\n";
         return EXIT_FAILURE;
     }
 
