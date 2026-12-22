@@ -34,6 +34,8 @@ public:
                                              SharedMemoryError& error);
     [[nodiscard]] static SharedMemory open(std::string_view name, std::size_t size,
                                            SharedMemoryError& error);
+    [[nodiscard]] static bool remove(std::string_view name,
+                                     SharedMemoryError& error) noexcept;
     [[nodiscard]] void*               data() noexcept { return mapping_; }
     [[nodiscard]] const void*         data() const noexcept { return mapping_; }
     [[nodiscard]] std::size_t         size() const noexcept { return size_; }
