@@ -4,6 +4,7 @@
 #include <bakuon/platform/endpoint.hpp>
 #include <bakuon/platform/platform.hpp>
 #include <bakuon/platform/process.hpp>
+#include <bakuon/platform/process_termination.hpp>
 #include <bakuon/platform/native_handle_sideband.hpp>
 #include <bakuon/platform/process_liveness_token.hpp>
 #include <bakuon/platform/handle_broker.hpp>
@@ -12,6 +13,7 @@
 #include <bakuon/process/restart_policy.hpp>
 
 #include <algorithm>
+#include <charconv>
 #include <atomic>
 #include <chrono>
 #include <cstdlib>
@@ -37,6 +39,7 @@ constexpr auto kHandshakeTimeout = std::chrono::seconds{5};
 constexpr auto kRequestTimeout = std::chrono::seconds{2};
 constexpr auto kRequestWaitTimeout = std::chrono::milliseconds{2500};
 constexpr auto kReconnectWindow = std::chrono::seconds{10};
+constexpr auto kRecoveryWorkerTerminationTimeout = std::chrono::seconds{15};
 constexpr auto kReconnectAcceptPoll = std::chrono::milliseconds{5};
 constexpr auto kRestartHandshakeTimeout = std::chrono::milliseconds{250};
 constexpr auto kRestartPollInterval = std::chrono::milliseconds{10};
@@ -51,6 +54,83 @@ constexpr std::size_t kIoThreadCount = 1;
     const auto elapsed = std::chrono::steady_clock::now().time_since_epoch();
     return static_cast<std::uint64_t>(
         std::chrono::duration_cast<std::chrono::nanoseconds>(elapsed).count());
+}
+
+[[nodiscard]] std::optional<unsigned long> process_id_from_identity(
+    std::string_view identity) noexcept
+{
+#if defined(_WIN32)
+    constexpr std::string_view prefix{"win:"};
+#elif defined(__APPLE__)
+    constexpr std::string_view prefix{"macos:"};
+#else
+    constexpr std::string_view prefix{"linux:"};
+#endif
+    if (!identity.starts_with(prefix))
+        return std::nullopt;
+
+    identity.remove_prefix(prefix.size());
+    const auto separator = identity.find(':');
+    if (separator == std::string_view::npos || separator == 0U
+        || separator + 1U >= identity.size())
+        return std::nullopt;
+
+    unsigned long pid{};
+    const auto parsed = std::from_chars(
+        identity.data(), identity.data() + separator, pid);
+    if (parsed.ec != std::errc{} || parsed.ptr != identity.data() + separator
+        || pid == 0UL)
+        return std::nullopt;
+    return pid;
+}
+
+[[nodiscard]] core::Status recover_previous_workers(
+    const std::filesystem::path& manifest_path,
+    process::RecoveryManifest& manifest)
+{
+    if (!manifest.shared_memory_names.empty()) {
+        return core::Status::error(
+            core::ErrorCode::Cancelled,
+            "Runtime recovery requires shared-memory cleanup before startup");
+    }
+
+    for (const auto& worker : manifest.workers) {
+        if (worker.process_instance_id.empty() || worker.process_identity.empty()) {
+            return core::Status::error(
+                core::ErrorCode::Cancelled,
+                "Runtime recovery cannot prove a Worker with a pending process identity");
+        }
+
+        const auto pid = process_id_from_identity(worker.process_identity);
+        if (!pid) {
+            return core::Status::error(
+                core::ErrorCode::Protocol,
+                "Runtime recovery Worker process identity has an invalid PID");
+        }
+
+        const auto status = platform::wait_for_worker_termination(
+            *pid, worker.process_identity, worker.liveness_token_name,
+            kRecoveryWorkerTerminationTimeout);
+        if (!status)
+            return status;
+    }
+
+    std::vector<std::string> token_names;
+    token_names.reserve(manifest.workers.size());
+    for (const auto& worker : manifest.workers)
+        token_names.push_back(worker.liveness_token_name);
+
+    manifest.workers.clear();
+    auto status = process::RecoveryManifestStore::save(manifest_path, manifest);
+    if (!status)
+        return status;
+
+    for (const auto& token_name : token_names) {
+        status = platform::ProcessLivenessToken::remove(token_name);
+        if (!status)
+            return status;
+    }
+    return core::Status::ok();
 }
 
 template <typename Function>
@@ -1335,10 +1415,16 @@ core::Status Supervisor::start(std::string_view worker_executable,
         return manifest_status;
     }
     if (previous_manifest && !previous_manifest->workers.empty()) {
+        status = recover_previous_workers(state_->manifest_path, *previous_manifest);
+        if (!status) {
+            runtime_lock_.release();
+            return status;
+        }
+    } else if (previous_manifest && !previous_manifest->shared_memory_names.empty()) {
         runtime_lock_.release();
         return core::Status::error(
             core::ErrorCode::Cancelled,
-            "Runtime recovery is required: previous Worker records have not been proven terminated");
+            "Runtime recovery requires shared-memory cleanup before startup");
     }
 
     status = io_runtime_.start(kIoThreadCount);
