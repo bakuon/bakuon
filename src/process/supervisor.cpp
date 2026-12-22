@@ -5,6 +5,7 @@
 #include <bakuon/platform/platform.hpp>
 #include <bakuon/platform/process.hpp>
 #include <bakuon/platform/process_termination.hpp>
+#include <bakuon/platform/shared_memory.hpp>
 #include <bakuon/platform/native_handle_sideband.hpp>
 #include <bakuon/platform/process_liveness_token.hpp>
 #include <bakuon/platform/handle_broker.hpp>
@@ -88,12 +89,6 @@ constexpr std::size_t kIoThreadCount = 1;
     const std::filesystem::path& manifest_path,
     process::RecoveryManifest& manifest)
 {
-    if (!manifest.shared_memory_names.empty()) {
-        return core::Status::error(
-            core::ErrorCode::Cancelled,
-            "Runtime recovery requires shared-memory cleanup before startup");
-    }
-
     for (const auto& worker : manifest.workers) {
         if (worker.process_instance_id.empty() || worker.process_identity.empty()) {
             return core::Status::error(
@@ -115,12 +110,22 @@ constexpr std::size_t kIoThreadCount = 1;
             return status;
     }
 
+    for (const auto& name : manifest.shared_memory_names) {
+        platform::SharedMemoryError removal_error{};
+        if (!platform::SharedMemory::remove(name, removal_error)) {
+            return core::Status::error(
+                core::ErrorCode::Io,
+                "Runtime recovery failed to remove a manifest-owned shared-memory object");
+        }
+    }
+
     std::vector<std::string> token_names;
     token_names.reserve(manifest.workers.size());
     for (const auto& worker : manifest.workers)
         token_names.push_back(worker.liveness_token_name);
 
     manifest.workers.clear();
+    manifest.shared_memory_names.clear();
     auto status = process::RecoveryManifestStore::save(manifest_path, manifest);
     if (!status)
         return status;
@@ -396,6 +401,7 @@ struct Supervisor::WorkerSession final {
 
 struct Supervisor::BufferPoolSession final {
     std::string id;
+    std::string segment_name;
     memory::SharedMemorySegment segment;
     memory::FixedBufferPool pool;
     std::unordered_set<std::string> process_instance_ids;
@@ -403,6 +409,7 @@ struct Supervisor::BufferPoolSession final {
 
 struct Supervisor::MpscEventQueueSession final {
     std::string id;
+    std::string segment_name;
     memory::SharedMemorySegment segment;
     memory::MpscEventQueue queue;
     std::unordered_set<std::string> process_instance_ids;
@@ -471,6 +478,56 @@ template <typename State>
         return record.worker_id == worker_id;
     });
     return process::RecoveryManifestStore::save(state->manifest_path, state->manifest);
+}
+
+template <typename State>
+[[nodiscard]] core::Status record_shared_memory_name(
+    const std::shared_ptr<State>& state, std::string_view name)
+{
+    std::lock_guard lock(state->manifest_mutex);
+    if (std::ranges::find(state->manifest.shared_memory_names, name)
+        != state->manifest.shared_memory_names.end()) {
+        return core::Status::ok();
+    }
+
+    state->manifest.shared_memory_names.emplace_back(name);
+    const auto status = process::RecoveryManifestStore::save(
+        state->manifest_path, state->manifest);
+    if (!status)
+        state->manifest.shared_memory_names.pop_back();
+    return status;
+}
+
+template <typename State>
+[[nodiscard]] core::Status remove_shared_memory_name(
+    const std::shared_ptr<State>& state, std::string_view name)
+{
+    platform::SharedMemoryError removal_error{};
+    if (!platform::SharedMemory::remove(name, removal_error)) {
+        return core::Status::error(
+            core::ErrorCode::Io,
+            "failed to remove an unregistered shared-memory object");
+    }
+
+    std::lock_guard lock(state->manifest_mutex);
+    const auto found = std::ranges::find(
+        state->manifest.shared_memory_names, name);
+    if (found == state->manifest.shared_memory_names.end())
+        return core::Status::ok();
+
+    const auto index = static_cast<std::size_t>(
+        std::distance(state->manifest.shared_memory_names.begin(), found));
+    auto removed_name = std::move(*found);
+    state->manifest.shared_memory_names.erase(found);
+    const auto status = process::RecoveryManifestStore::save(
+        state->manifest_path, state->manifest);
+    if (!status) {
+        state->manifest.shared_memory_names.insert(
+            state->manifest.shared_memory_names.begin()
+                + static_cast<std::ptrdiff_t>(index),
+            std::move(removed_name));
+    }
+    return status;
 }
 
 void Supervisor::recover_process_resources(
@@ -1414,17 +1471,14 @@ core::Status Supervisor::start(std::string_view worker_executable,
         runtime_lock_.release();
         return manifest_status;
     }
-    if (previous_manifest && !previous_manifest->workers.empty()) {
+    if (previous_manifest
+        && (!previous_manifest->workers.empty()
+            || !previous_manifest->shared_memory_names.empty())) {
         status = recover_previous_workers(state_->manifest_path, *previous_manifest);
         if (!status) {
             runtime_lock_.release();
             return status;
         }
-    } else if (previous_manifest && !previous_manifest->shared_memory_names.empty()) {
-        runtime_lock_.release();
-        return core::Status::error(
-            core::ErrorCode::Cancelled,
-            "Runtime recovery requires shared-memory cleanup before startup");
     }
 
     status = io_runtime_.start(kIoThreadCount);
@@ -2272,6 +2326,7 @@ core::Status Supervisor::register_buffer_pool_session(
 
     auto registration = std::make_shared<BufferPoolSession>();
     registration->id = session_id;
+    registration->segment_name = segment_name;
     registration->segment = std::move(segment);
 
     memory::MemoryError pool_error{};
@@ -2290,6 +2345,9 @@ core::Status Supervisor::register_buffer_pool_session(
     if (state_->buffer_pool_sessions.contains(registration->id))
         return core::Status::error(core::ErrorCode::AlreadyExists,
                                    "Buffer Pool session ID is already registered");
+    const auto manifest_status = record_shared_memory_name(state_, segment_name);
+    if (!manifest_status)
+        return manifest_status;
     state_->buffer_pool_sessions.emplace(registration->id, std::move(registration));
     return core::Status::ok();
 }
@@ -2386,8 +2444,17 @@ core::Status Supervisor::unregister_buffer_pool_session(std::string_view session
     if (!session->second->process_instance_ids.empty())
         return core::Status::error(core::ErrorCode::Backpressure,
                                    "Buffer Pool session still has attached processes");
+    const auto segment_name = session->second->segment_name;
     state_->buffer_pool_sessions.erase(session);
-    return core::Status::ok();
+    const bool still_referenced =
+        std::ranges::any_of(state_->buffer_pool_sessions, [&segment_name](const auto& item) {
+            return item.second->segment_name == segment_name;
+        }) || std::ranges::any_of(state_->mpsc_event_queue_sessions,
+            [&segment_name](const auto& item) {
+                return item.second->segment_name == segment_name;
+            });
+    return still_referenced ? core::Status::ok()
+                            : remove_shared_memory_name(state_, segment_name);
 }
 
 core::Status Supervisor::register_mpsc_event_queue_session(
@@ -2413,6 +2480,7 @@ core::Status Supervisor::register_mpsc_event_queue_session(
 
     auto registration = std::make_shared<MpscEventQueueSession>();
     registration->id = session_id;
+    registration->segment_name = segment_name;
     registration->segment = std::move(segment);
 
     memory::MemoryError queue_error{};
@@ -2431,6 +2499,9 @@ core::Status Supervisor::register_mpsc_event_queue_session(
     if (state_->mpsc_event_queue_sessions.contains(registration->id))
         return core::Status::error(core::ErrorCode::AlreadyExists,
                                    "MPSC Event Queue session ID is already registered");
+    const auto manifest_status = record_shared_memory_name(state_, segment_name);
+    if (!manifest_status)
+        return manifest_status;
     state_->mpsc_event_queue_sessions.emplace(registration->id, std::move(registration));
     return core::Status::ok();
 }
@@ -2530,8 +2601,17 @@ core::Status Supervisor::unregister_mpsc_event_queue_session(std::string_view se
     if (!session->second->process_instance_ids.empty())
         return core::Status::error(core::ErrorCode::Backpressure,
                                    "MPSC Event Queue session still has attached processes");
+    const auto segment_name = session->second->segment_name;
     state_->mpsc_event_queue_sessions.erase(session);
-    return core::Status::ok();
+    const bool still_referenced =
+        std::ranges::any_of(state_->buffer_pool_sessions, [&segment_name](const auto& item) {
+            return item.second->segment_name == segment_name;
+        }) || std::ranges::any_of(state_->mpsc_event_queue_sessions,
+            [&segment_name](const auto& item) {
+                return item.second->segment_name == segment_name;
+            });
+    return still_referenced ? core::Status::ok()
+                            : remove_shared_memory_name(state_, segment_name);
 }
 
 std::optional<WorkerInfo> Supervisor::worker(std::string_view worker_id) const
