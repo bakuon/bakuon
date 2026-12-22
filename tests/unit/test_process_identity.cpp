@@ -49,6 +49,15 @@ int main(int argc, char** argv)
         return EXIT_FAILURE;
     }
 
+    std::string queried_child_identity;
+    const auto queried_child_status = bakuon::platform::Process::identity_for_pid(
+        child.pid(), queried_child_identity);
+    if (!queried_child_status || queried_child_identity != first_identity) {
+        std::cerr << "PID-based child identity query did not match process handle identity\\n";
+        static_cast<void>(child.terminate());
+        return EXIT_FAILURE;
+    }
+
     std::this_thread::sleep_for(std::chrono::milliseconds{50});
     std::string second_identity;
     const auto second_status = child.identity(second_identity);
