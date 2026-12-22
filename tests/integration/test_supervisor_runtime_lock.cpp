@@ -1,11 +1,16 @@
-#include <bakuon/process/supervisor.hpp>
+#include <bakuon/platform/platform.hpp>
+#include <bakuon/platform/process.hpp>
+#include <bakuon/platform/process_liveness_token.hpp>
 #include <bakuon/process/recovery_manifest.hpp>
+#include <bakuon/process/supervisor.hpp>
 
+#include <chrono>
 #include <cstdlib>
 #include <filesystem>
 #include <iostream>
 #include <string>
 #include <string_view>
+#include <thread>
 
 namespace {
 
@@ -20,6 +25,10 @@ namespace {
 
 int main(int argc, char** argv)
 {
+    if (argc == 2 && std::string_view{argv[1]} == "--recovery-child") {
+        std::this_thread::sleep_for(std::chrono::milliseconds{100});
+        return EXIT_SUCCESS;
+    }
     if (argc != 2) {
         std::cerr << "usage: supervisor-runtime-lock-test <worker-executable>\n";
         return EXIT_FAILURE;
@@ -53,7 +62,10 @@ int main(int argc, char** argv)
         / "bakuon-default-runtime.recovery";
     bakuon::process::RecoveryManifest stale_manifest;
     stale_manifest.runtime_instance_id = "stale-runtime";
-    stale_manifest.supervisor_process_identity = "linux:123:456";
+    status = bakuon::platform::current_process_identity(
+        stale_manifest.supervisor_process_identity);
+    if (!require(static_cast<bool>(status), "failed to query test Supervisor identity"))
+        return EXIT_FAILURE;
     stale_manifest.workers.push_back({
         .worker_id = "orphan-worker",
         .process_instance_id = {},
@@ -66,19 +78,73 @@ int main(int argc, char** argv)
     bakuon::supervisor::Supervisor blocked;
     status = blocked.start(argv[1], 1U);
     if (!require(!status && status.code == bakuon::core::ErrorCode::Cancelled,
-                 "Supervisor did not fail closed for an unrecovered Worker record"))
+                 "Supervisor did not fail closed for a Pending Worker record"))
         return EXIT_FAILURE;
 
     bakuon::core::Status load_status;
     const auto preserved = bakuon::process::RecoveryManifestStore::load(
         manifest_path, load_status);
-    const bool preserved_record = load_status && preserved.has_value()
-        && preserved->runtime_instance_id == "stale-runtime"
-        && preserved->workers.size() == 1U
-        && preserved->workers.front().worker_id == "orphan-worker";
+    if (!require(load_status && preserved.has_value()
+                     && preserved->runtime_instance_id == "stale-runtime"
+                     && preserved->workers.size() == 1U
+                     && preserved->workers.front().worker_id == "orphan-worker",
+                 "failed startup overwrote or removed the Pending Worker record"))
+        return EXIT_FAILURE;
+
+    bakuon::platform::ProcessLivenessToken token;
+    const auto token_name = std::string{"recovery-"} + bakuon::platform::make_process_instance_id();
+    status = bakuon::platform::ProcessLivenessToken::create(token_name, token);
+    if (!require(static_cast<bool>(status), "failed to create recovery liveness token"))
+        return EXIT_FAILURE;
+    token.release_handle();
+
+    std::error_code path_error;
+    const auto self_executable = std::filesystem::absolute(argv[0], path_error);
+    if (!require(!path_error, "failed to resolve integration test executable"))
+        return EXIT_FAILURE;
+
+    bakuon::platform::Process child;
+    bakuon::platform::ProcessSpec child_spec{
+        self_executable.string(), {"--recovery-child"}, {}};
+    status = bakuon::platform::Process::launch(child_spec, child);
+    if (!require(static_cast<bool>(status), "failed to launch terminated Worker fixture"))
+        return EXIT_FAILURE;
+
+    std::string child_identity;
+    status = child.identity(child_identity);
+    if (!require(static_cast<bool>(status), "failed to capture Worker process identity"))
+        return EXIT_FAILURE;
+
+    int child_exit_code{};
+    status = child.wait(5000, child_exit_code);
+    if (!require(static_cast<bool>(status) && child_exit_code == EXIT_SUCCESS,
+                 "Worker fixture did not exit and reap successfully"))
+        return EXIT_FAILURE;
+
+    stale_manifest.workers.front().process_instance_id = "stale-process-instance";
+    stale_manifest.workers.front().process_identity = child_identity;
+    stale_manifest.workers.front().liveness_token_name = token_name;
+    status = bakuon::process::RecoveryManifestStore::save(manifest_path, stale_manifest);
+    if (!require(static_cast<bool>(status), "failed to persist completed stale Worker record"))
+        return EXIT_FAILURE;
+
+    bakuon::supervisor::Supervisor recovered;
+    status = recovered.start(argv[1], 1U);
+    if (!require(static_cast<bool>(status),
+                 "Supervisor failed to recover a terminated Worker incarnation"))
+        return EXIT_FAILURE;
+    status = recovered.stop();
+    if (!require(static_cast<bool>(status), "recovered Supervisor failed to stop"))
+        return EXIT_FAILURE;
+
+    const auto recovered_manifest = bakuon::process::RecoveryManifestStore::load(
+        manifest_path, load_status);
+    const bool fresh_manifest = load_status && recovered_manifest.has_value()
+        && recovered_manifest->runtime_instance_id != "stale-runtime"
+        && recovered_manifest->workers.empty();
     std::error_code ignored;
     std::filesystem::remove(manifest_path, ignored);
-    return require(preserved_record,
-                   "failed startup overwrote or removed the unrecovered manifest")
+    return require(fresh_manifest,
+                   "successful recovery did not publish a fresh empty Worker manifest")
         ? EXIT_SUCCESS : EXIT_FAILURE;
 }
