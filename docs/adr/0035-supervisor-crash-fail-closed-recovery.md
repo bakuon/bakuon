@@ -94,3 +94,5 @@ Supervisor now uses the same per-user temporary-directory namespace as `RuntimeL
 - The replacement must prove all old Workers exited, reject stale Runtime/Worker/Transfer identities, clean only manifest-listed POSIX shared-memory objects, and successfully start a fresh Runtime.
 - A second live Supervisor must be rejected while the first owns the Runtime lock.
 - Linux GCC, Linux Clang, Windows MSVC and macOS Apple Clang CI are required. Local build/test results must be reported separately and never inferred from CI.
+
+- `Process::identity_for_pid()` now queries the OS process-incarnation identity from a recorded PID on Windows, Linux and macOS. A regression test compares this query with the identity obtained from the live process handle. This is only an identity lookup primitive: it does not signal, wait for, or prove termination of a recorded Worker; Supervisor startup remains fail-closed for non-empty prior Worker records.
