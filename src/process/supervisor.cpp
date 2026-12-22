@@ -1242,15 +1242,22 @@ core::Status Supervisor::start(std::string_view worker_executable,
         }
     }
 
-    auto status = io_runtime_.start(kIoThreadCount);
+    auto status = runtime_lock_.acquire("default-runtime");
     if (!status)
         return status;
+
+    status = io_runtime_.start(kIoThreadCount);
+    if (!status) {
+        runtime_lock_.release();
+        return status;
+    }
     timer_service_ = io_runtime_.make_timer_service();
     control_executor_ = io_runtime_.make_serial_executor();
     if (!timer_service_ || !control_executor_) {
         io_runtime_.stop();
         timer_service_.reset();
         control_executor_.reset();
+        runtime_lock_.release();
         return core::Status::error(core::ErrorCode::Internal,
                                    "failed to create Supervisor execution services");
     }
@@ -2460,9 +2467,11 @@ core::Status Supervisor::stop()
     std::lock_guard lifecycle_lock(lifecycle_mutex_);
     if (!control_executor_) {
         std::lock_guard lock(state_->mutex);
-        return state_->sessions.empty() ? core::Status::ok()
-            : core::Status::error(core::ErrorCode::Internal,
-                                  "Supervisor control executor is unavailable");
+        if (!state_->sessions.empty())
+            return core::Status::error(core::ErrorCode::Internal,
+                                       "Supervisor control executor is unavailable");
+        runtime_lock_.release();
+        return core::Status::ok();
     }
 
     const auto timers = timer_service_;
@@ -2624,6 +2633,7 @@ core::Status Supervisor::stop()
     io_runtime_.stop();
     timer_service_.reset();
     control_executor_.reset();
+    runtime_lock_.release();
     return first_error;
 }
 
