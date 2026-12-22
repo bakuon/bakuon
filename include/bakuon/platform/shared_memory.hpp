@@ -16,6 +16,7 @@ enum class SharedMemoryError {
     CreateFailed,
     OpenFailed,
     MapFailed,
+    RemoveFailed,
     BoundsViolation,
     Unsupported
 };
@@ -35,7 +36,7 @@ public:
     [[nodiscard]] static SharedMemory open(std::string_view name, std::size_t size,
                                            SharedMemoryError& error);
     [[nodiscard]] static bool remove(std::string_view name,
-                                     SharedMemoryError& error) noexcept;
+                                     SharedMemoryError& error);
     [[nodiscard]] void*               data() noexcept { return mapping_; }
     [[nodiscard]] const void*         data() const noexcept { return mapping_; }
     [[nodiscard]] std::size_t         size() const noexcept { return size_; }
