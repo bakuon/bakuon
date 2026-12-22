@@ -8,6 +8,14 @@
 
 int main(int argc, char** argv)
 {
+    std::string invalid_identity;
+    const auto invalid_pid_status =
+        bakuon::platform::Process::identity_for_pid(0UL, invalid_identity);
+    if (invalid_pid_status || invalid_pid_status.code != bakuon::core::ErrorCode::InvalidArgument) {
+        std::cerr << "zero PID was not rejected by identity lookup\\n";
+        return EXIT_FAILURE;
+    }
+
     if (argc > 1 && std::string{argv[1]} == "--child") {
         std::this_thread::sleep_for(std::chrono::seconds{2});
         return EXIT_SUCCESS;
@@ -53,7 +61,7 @@ int main(int argc, char** argv)
     const auto queried_child_status = bakuon::platform::Process::identity_for_pid(
         child.pid(), queried_child_identity);
     if (!queried_child_status || queried_child_identity != first_identity) {
-        std::cerr << "PID-based child identity query did not match process handle identity\\n";
+        std::cerr << "PID-based child identity query did not match process handle identity\n";
         static_cast<void>(child.terminate());
         return EXIT_FAILURE;
     }
