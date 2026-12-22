@@ -219,6 +219,29 @@ SharedMemory SharedMemory::open(std::string_view name, std::size_t size, SharedM
     return out;
 }
 
+bool SharedMemory::remove(std::string_view name, SharedMemoryError& error) noexcept
+{
+    error = SharedMemoryError::None;
+    if (!valid_name(name)) {
+        error = SharedMemoryError::InvalidName;
+        return false;
+    }
+#if defined(_WIN32)
+    // Named mappings are reclaimed by the kernel after the final handle closes.
+    return true;
+#else
+    const auto native_name = posix_name(name);
+    if (shm_unlink(native_name.c_str()) == 0)
+        return true;
+    if (errno == ENOENT) {
+        error = SharedMemoryError::NotFound;
+        return true;
+    }
+    error = SharedMemoryError::CreateFailed;
+    return false;
+#endif
+}
+
 void SharedMemory::close() noexcept
 {
 #if defined(_WIN32)
