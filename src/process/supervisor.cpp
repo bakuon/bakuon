@@ -502,13 +502,6 @@ template <typename State>
 [[nodiscard]] core::Status remove_shared_memory_name(
     const std::shared_ptr<State>& state, std::string_view name)
 {
-    platform::SharedMemoryError removal_error{};
-    if (!platform::SharedMemory::remove(name, removal_error)) {
-        return core::Status::error(
-            core::ErrorCode::Io,
-            "failed to remove an unregistered shared-memory object");
-    }
-
     std::lock_guard lock(state->manifest_mutex);
     const auto found = std::find_if(
         state->manifest.shared_memory_names.begin(),
@@ -516,6 +509,13 @@ template <typename State>
         [name](const std::string& candidate) { return candidate == name; });
     if (found == state->manifest.shared_memory_names.end())
         return core::Status::ok();
+
+    platform::SharedMemoryError removal_error{};
+    if (!platform::SharedMemory::remove(name, removal_error)) {
+        return core::Status::error(
+            core::ErrorCode::Io,
+            "failed to remove a manifest-owned shared-memory object");
+    }
 
     const auto index = static_cast<std::size_t>(
         std::distance(state->manifest.shared_memory_names.begin(), found));
