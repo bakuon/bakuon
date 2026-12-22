@@ -85,8 +85,7 @@ public:
     [[nodiscard]] bool read_string(std::string& value)
     {
         std::uint32_t length{};
-        if (!read_u32(length) || length == 0U || length > kMaximumStringLength
-            || remaining() < length)
+        if (!read_u32(length) || length > kMaximumStringLength || remaining() < length)
             return false;
         value.clear();
         value.reserve(length);
@@ -141,10 +140,17 @@ private:
     std::set<std::string_view> worker_ids;
     std::set<std::string_view> process_ids;
     for (const auto& worker : manifest.workers) {
-        if (!valid_name(worker.worker_id) || !valid_name(worker.process_instance_id)
-            || !valid_name(worker.process_identity) || !valid_name(worker.liveness_token_name)
-            || !worker_ids.insert(worker.worker_id).second
-            || !process_ids.insert(worker.process_instance_id).second)
+        const bool pending = worker.process_instance_id.empty()
+                          && worker.process_identity.empty();
+        const bool complete = !worker.process_instance_id.empty()
+                           && !worker.process_identity.empty();
+        if (!valid_name(worker.worker_id) || !valid_name(worker.liveness_token_name)
+            || (!pending && !complete) || !worker_ids.insert(worker.worker_id).second)
+            return false;
+        if (complete
+            && (!valid_name(worker.process_instance_id)
+                || !valid_name(worker.process_identity)
+                || !process_ids.insert(worker.process_instance_id).second))
             return false;
     }
 
