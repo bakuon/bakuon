@@ -125,7 +125,7 @@ private:
                    || (character >= 'A' && character <= 'Z')
                    || (character >= '0' && character <= '9')
                    || character == '-' || character == '_' || character == '.'
-                   || character == '/' || character == '\\\\';
+                   || character == '/' || character == '\\';
            });
 }
 
