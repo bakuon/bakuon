@@ -412,6 +412,18 @@ core::Status Process::identity_for_pid(unsigned long pid, std::string& value)
         return core::Status::error(core::ErrorCode::Io,
                                    "failed to open process for identity query", error);
     }
+    const DWORD process_state = WaitForSingleObject(process, 0);
+    if (process_state == WAIT_OBJECT_0) {
+        static_cast<void>(CloseHandle(process));
+        return core::Status::error(core::ErrorCode::NotFound,
+                                   "process ID refers to an exited process");
+    }
+    if (process_state == WAIT_FAILED) {
+        const auto error = GetLastError();
+        static_cast<void>(CloseHandle(process));
+        return core::Status::error(core::ErrorCode::Io,
+                                   "failed to inspect process state", error);
+    }
     FILETIME creation_time{};
     FILETIME exit_time{};
     FILETIME kernel_time{};
