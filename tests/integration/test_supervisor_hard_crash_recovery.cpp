@@ -154,12 +154,14 @@ int main(int argc, char** argv)
     if (!require(static_cast<bool>(status), "hard-terminated Supervisor was not reaped"))
         return EXIT_FAILURE;
 
+    const auto pool_size = bakuon::memory::FixedBufferPool::required_size(2U, 64U, 64U);
+    if (!require(pool_size.has_value(), "failed to calculate Buffer Pool fixture size"))
+        return EXIT_FAILURE;
+    const auto segment_size = static_cast<std::size_t>(
+        sizeof(bakuon::memory::SegmentHeader) + *pool_size);
     bakuon::memory::SegmentError segment_error{};
     auto stale_segment = bakuon::memory::SharedMemorySegment::open(
-        segment_name,
-        static_cast<std::size_t>(sizeof(bakuon::memory::SegmentHeader))
-            + *bakuon::memory::FixedBufferPool::required_size(2U, 64U, 64U),
-        segment_error);
+        segment_name, segment_size, segment_error);
     if (!require(static_cast<bool>(stale_segment),
                  "shared-memory fixture disappeared before replacement recovery"))
         return EXIT_FAILURE;
@@ -191,10 +193,7 @@ int main(int argc, char** argv)
 
     stale_segment = bakuon::memory::SharedMemorySegment{};
     auto removed_segment = bakuon::memory::SharedMemorySegment::open(
-        segment_name,
-        static_cast<std::size_t>(sizeof(bakuon::memory::SegmentHeader))
-            + *bakuon::memory::FixedBufferPool::required_size(2U, 64U, 64U),
-        segment_error);
+        segment_name, segment_size, segment_error);
     if (!require(!removed_segment,
                  "replacement Supervisor left the old shared-memory object accessible")) {
         static_cast<void>(replacement.stop());
