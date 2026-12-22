@@ -111,7 +111,9 @@ int main(int argc, char** argv)
     if (!require(load_status && preserved.has_value()
                      && preserved->runtime_instance_id == "stale-runtime"
                      && preserved->workers.size() == 1U
-                     && preserved->workers.front().worker_id == "orphan-worker",
+                     && preserved->workers.front().worker_id == "orphan-worker"
+                     && preserved->shared_memory_names.size() == 1U
+                     && preserved->shared_memory_names.front() == shared_memory_name,
                  "failed startup overwrote or removed the Pending Worker record"))
         return EXIT_FAILURE;
 
