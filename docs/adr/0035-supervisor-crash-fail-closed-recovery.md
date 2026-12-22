@@ -68,6 +68,7 @@ A replacement Supervisor must not interpret a stale PID, a disconnected IPC chan
 
 ## Implementation Notes (2026-12-22)
 
+- `RecoveryManifestStore::load()` now reports a missing manifest as `ErrorCode::NotFound`, distinct from filesystem I/O failures; this lets startup distinguish a first-run Runtime from an unreadable manifest without treating arbitrary errors as absence. This is a prerequisite contract only; Supervisor recovery is not wired yet.
 - `ProcessLivenessToken` now creates a unique per-Worker token file before launch. POSIX holds an exclusive `flock` lock on a close-on-exec descriptor; Windows opens the token file with share mode zero and an inheritable handle.
 - `Process::launch` explicitly inherits only the designated token handle. POSIX maps it to a reserved child descriptor using `posix_spawn_file_actions_adddup2`; Windows uses `PROC_THREAD_ATTRIBUTE_HANDLE_LIST` with `STARTUPINFOEX`. The Supervisor closes its copy after a successful launch.
 - Worker startup adopts the inherited handle and marks it close-on-exec/non-inheritable so subsequent exec/CreateProcess descendants do not inherit it automatically. A POSIX fork-only descendant can still retain the descriptor until it exits; that can conservatively keep the token held and must result in fail-closed recovery, never an assumption that the Worker is alive or dead. The handle remains owned by the Worker until process exit.
