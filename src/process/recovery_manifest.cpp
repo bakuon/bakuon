@@ -125,14 +125,26 @@ private:
                    || (character >= 'A' && character <= 'Z')
                    || (character >= '0' && character <= '9')
                    || character == '-' || character == '_' || character == '.'
-                   || character == '/' || character == '\\';
+                   || character == '/' || character == '\\\\';
+           });
+}
+
+[[nodiscard]] bool valid_process_identity(std::string_view value) noexcept
+{
+    return !value.empty() && value.size() <= kMaximumStringLength
+        && std::ranges::all_of(value, [](char character) {
+               return (character >= 'a' && character <= 'z')
+                   || (character >= 'A' && character <= 'Z')
+                   || (character >= '0' && character <= '9')
+                   || character == '-' || character == '_' || character == '.'
+                   || character == ':';
            });
 }
 
 [[nodiscard]] bool validate(const RecoveryManifest& manifest)
 {
     if (manifest.version != kVersion || !valid_name(manifest.runtime_instance_id)
-        || !valid_name(manifest.supervisor_process_identity)
+        || !valid_process_identity(manifest.supervisor_process_identity)
         || manifest.workers.size() > kMaximumWorkers
         || manifest.shared_memory_names.size() > kMaximumSharedMemoryNames)
         return false;
@@ -149,7 +161,7 @@ private:
             return false;
         if (complete
             && (!valid_name(worker.process_instance_id)
-                || !valid_name(worker.process_identity)
+                || !valid_process_identity(worker.process_identity)
                 || !process_ids.insert(worker.process_instance_id).second))
             return false;
     }
