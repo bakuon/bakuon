@@ -8,12 +8,14 @@
 #include <bakuon/platform/process_liveness_token.hpp>
 #include <bakuon/platform/handle_broker.hpp>
 #include <bakuon/process/supervisor.hpp>
+#include <bakuon/process/recovery_manifest.hpp>
 #include <bakuon/process/restart_policy.hpp>
 
 #include <algorithm>
 #include <atomic>
 #include <chrono>
 #include <cstdlib>
+#include <filesystem>
 #include <future>
 #include <iterator>
 #include <limits>
@@ -342,7 +344,57 @@ struct Supervisor::SharedState final {
     std::unordered_map<std::string, std::shared_ptr<BufferPoolSession>> buffer_pool_sessions;
     std::unordered_map<std::string, std::shared_ptr<MpscEventQueueSession>> mpsc_event_queue_sessions;
     std::unordered_set<std::string> recovering_processes;
+    std::mutex manifest_mutex;
+    std::filesystem::path manifest_path;
+    process::RecoveryManifest manifest;
 };
+
+[[nodiscard]] core::Status persist_manifest(const std::shared_ptr<Supervisor::SharedState>& state)
+{
+    std::lock_guard lock(state->manifest_mutex);
+    return process::RecoveryManifestStore::save(state->manifest_path, state->manifest);
+}
+
+[[nodiscard]] core::Status record_pending_worker(
+    const std::shared_ptr<Supervisor::SharedState>& state,
+    std::string_view worker_id, std::string_view liveness_token_name)
+{
+    std::lock_guard lock(state->manifest_mutex);
+    std::erase_if(state->manifest.workers, [worker_id](const auto& record) {
+        return record.worker_id == worker_id;
+    });
+    state->manifest.workers.push_back({
+        std::string{worker_id}, {}, {}, std::string{liveness_token_name}});
+    return process::RecoveryManifestStore::save(state->manifest_path, state->manifest);
+}
+
+[[nodiscard]] core::Status complete_worker_record(
+    const std::shared_ptr<Supervisor::SharedState>& state,
+    std::string_view worker_id, std::string_view process_instance_id,
+    std::string_view process_identity)
+{
+    std::lock_guard lock(state->manifest_mutex);
+    const auto found = std::find_if(state->manifest.workers.begin(),
+        state->manifest.workers.end(), [worker_id](const auto& record) {
+            return record.worker_id == worker_id;
+        });
+    if (found == state->manifest.workers.end())
+        return core::Status::error(core::ErrorCode::NotFound,
+                                   "pending Worker recovery record was not found");
+    found->process_instance_id = process_instance_id;
+    found->process_identity = process_identity;
+    return process::RecoveryManifestStore::save(state->manifest_path, state->manifest);
+}
+
+[[nodiscard]] core::Status remove_worker_record(
+    const std::shared_ptr<Supervisor::SharedState>& state, std::string_view worker_id)
+{
+    std::lock_guard lock(state->manifest_mutex);
+    std::erase_if(state->manifest.workers, [worker_id](const auto& record) {
+        return record.worker_id == worker_id;
+    });
+    return process::RecoveryManifestStore::save(state->manifest_path, state->manifest);
+}
 
 void Supervisor::recover_process_resources(
     const std::shared_ptr<SharedState>& state,
@@ -595,6 +647,26 @@ void Supervisor::reconnect_monitor(
         if (!valid_handshake)
             return core::Status::error(core::ErrorCode::Protocol,
                                        "Worker reconnect handshake identity is invalid");
+
+        std::string worker_process_identity;
+        status = session->process.identity(worker_process_identity);
+        if (!status)
+            return fail_start(status);
+        status = complete_worker_record(state_, worker_id,
+            hello.source_instance_id(), worker_process_identity);
+        if (!status)
+            return fail_start(status);
+
+        if (replacement_process) {
+            std::string worker_process_identity;
+            status = session->process.identity(worker_process_identity);
+            if (!status)
+                return status;
+            status = complete_worker_record(state, identity.id,
+                hello.source_instance_id(), worker_process_identity);
+            if (!status)
+                return status;
+        }
 
         auto acknowledgement = ipc::make_envelope();
         acknowledgement.set_runtime_instance_id(runtime_id);
@@ -1052,6 +1124,13 @@ void Supervisor::reconnect_monitor(
                 spec.child_handle = liveness_token.child_handle();
                 *std::next(token_handle_arg) = std::to_string(spec.child_handle);
 
+                status = record_pending_worker(state, session->info.id, liveness_token_name);
+                if (!status) {
+                    liveness_token.release_handle();
+                    static_cast<void>(
+                        platform::ProcessLivenessToken::remove(liveness_token_name));
+                    return;
+                }
                 platform::Process replacement;
 #if defined(BAKUON_TEST_FAULT_INJECTION)
                 const auto* failed_worker_id =
@@ -1246,6 +1325,29 @@ core::Status Supervisor::start(std::string_view worker_executable,
     if (!status)
         return status;
 
+    std::error_code filesystem_error;
+    const auto temporary_directory = std::filesystem::temp_directory_path(filesystem_error);
+    if (filesystem_error) {
+        runtime_lock_.release();
+        return core::Status::error(core::ErrorCode::Io,
+                                   "failed to resolve recovery manifest directory",
+                                   filesystem_error.value());
+    }
+    state_->manifest_path = temporary_directory / "bakuon-default-runtime.recovery";
+    core::Status manifest_status;
+    auto previous_manifest = process::RecoveryManifestStore::load(
+        state_->manifest_path, manifest_status);
+    if (!previous_manifest && manifest_status.code != core::ErrorCode::NotFound) {
+        runtime_lock_.release();
+        return manifest_status;
+    }
+    if (previous_manifest && !previous_manifest->workers.empty()) {
+        runtime_lock_.release();
+        return core::Status::error(
+            core::ErrorCode::Cancelled,
+            "Runtime recovery is required: previous Worker records have not been proven terminated");
+    }
+
     status = io_runtime_.start(kIoThreadCount);
     if (!status) {
         runtime_lock_.release();
@@ -1264,6 +1366,30 @@ core::Status Supervisor::start(std::string_view worker_executable,
 
     const auto runtime_id = platform::make_process_instance_id();
     const auto supervisor_process_id = ipc::make_envelope().source_instance_id();
+    std::string supervisor_process_identity;
+    status = platform::current_process_identity(supervisor_process_identity);
+    if (!status) {
+        io_runtime_.stop();
+        timer_service_.reset();
+        control_executor_.reset();
+        runtime_lock_.release();
+        return status;
+    }
+    {
+        std::lock_guard lock(state_->manifest_mutex);
+        state_->manifest = {};
+        state_->manifest.runtime_instance_id = runtime_id;
+        state_->manifest.supervisor_process_identity = supervisor_process_identity;
+        status = process::RecoveryManifestStore::save(
+            state_->manifest_path, state_->manifest);
+    }
+    if (!status) {
+        io_runtime_.stop();
+        timer_service_.reset();
+        control_executor_.reset();
+        runtime_lock_.release();
+        return status;
+    }
     invoke_control(control_executor_, [state = state_, runtime_id, supervisor_process_id] {
         std::lock_guard lock(state->mutex);
         state->runtime_id = runtime_id;
@@ -1322,6 +1448,12 @@ core::Status Supervisor::start(std::string_view worker_executable,
         spec.child_handle = liveness_token.child_handle();
         spec.arguments.insert(spec.arguments.end(),
             {"--liveness-token-handle", std::to_string(spec.child_handle)});
+        status = record_pending_worker(state_, worker_id, liveness_token_name);
+        if (!status) {
+            liveness_token.release_handle();
+            static_cast<void>(platform::ProcessLivenessToken::remove(liveness_token_name));
+            return fail_start(status);
+        }
         status = platform::Process::launch(spec, session->process);
         if (!status) {
             liveness_token.release_handle();
@@ -1640,6 +1772,13 @@ core::Status Supervisor::add_worker(const WorkerSpec& spec)
     process_spec.child_handle = liveness_token.child_handle();
     process_spec.arguments.insert(process_spec.arguments.end(),
         {"--liveness-token-handle", std::to_string(process_spec.child_handle)});
+    status = record_pending_worker(state_, spec.id, liveness_token_name);
+    if (!status) {
+        liveness_token.release_handle();
+        static_cast<void>(platform::ProcessLivenessToken::remove(liveness_token_name));
+        rollback();
+        return status;
+    }
     status = platform::Process::launch(process_spec, session->process);
     if (!status) {
         liveness_token.release_handle();
@@ -1725,6 +1864,18 @@ core::Status Supervisor::add_worker(const WorkerSpec& spec)
 
     session->info.process_instance_id = hello.source_instance_id();
     session->info.role = hello.handshake().role();
+    std::string worker_process_identity;
+    status = session->process.identity(worker_process_identity);
+    if (!status) {
+        rollback();
+        return status;
+    }
+    status = complete_worker_record(state_, spec.id,
+        hello.source_instance_id(), worker_process_identity);
+    if (!status) {
+        rollback();
+        return status;
+    }
     (void)invoke_control(control_executor_, [state = state_, session] {
         std::lock_guard lock(state->mutex);
         const auto found = std::find_if(state->workers.begin(), state->workers.end(),
@@ -2617,6 +2768,11 @@ core::Status Supervisor::stop()
                     first_error = token_status;
                 else if (token_status)
                     session->liveness_token_name.clear();
+            }
+            if (first_error) {
+                const auto manifest_status = remove_worker_record(state_, session->info.id);
+                if (!manifest_status)
+                    first_error = manifest_status;
             }
         } else if (first_error) {
             first_error = std::move(wait_status);
