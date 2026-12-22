@@ -55,6 +55,25 @@ int main()
     require(loaded->shared_memory_names == manifest.shared_memory_names,
             "shared-memory allow-list did not round-trip");
 
+    auto pending_manifest = manifest;
+    pending_manifest.workers.front().process_instance_id.clear();
+    pending_manifest.workers.front().process_identity.clear();
+    const auto pending_save_status =
+        bakuon::process::RecoveryManifestStore::save(path, pending_manifest);
+    require(static_cast<bool>(pending_save_status),
+            "pending Worker launch record was rejected");
+    loaded = bakuon::process::RecoveryManifestStore::load(path, load_status);
+    require(static_cast<bool>(load_status) && loaded.has_value()
+                && loaded->workers.front().process_instance_id.empty()
+                && loaded->workers.front().process_identity.empty(),
+            "pending Worker launch record did not round-trip");
+
+    pending_manifest.workers.front().process_identity = "pid-101-start-201";
+    const auto incomplete_status =
+        bakuon::process::RecoveryManifestStore::save(path, pending_manifest);
+    require(!incomplete_status,
+            "partially populated Worker process identity was accepted");
+
     manifest.shared_memory_names.push_back("/bakuon-second");
     const auto replace_status = bakuon::process::RecoveryManifestStore::save(path, manifest);
     require(static_cast<bool>(replace_status), "manifest replacement failed");
