@@ -45,8 +45,7 @@ core::Status wait_for_worker_termination(
         const auto now = std::chrono::steady_clock::now();
         if (now >= deadline)
             break;
-        std::this_thread::sleep_for(std::min(poll_interval,
-            std::chrono::duration_cast<std::chrono::milliseconds>(deadline - now)));
+        std::this_thread::sleep_until(std::min(deadline, now + poll_interval));
     } while (true);
 
     return core::Status::error(core::ErrorCode::Timeout,
