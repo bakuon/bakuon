@@ -395,6 +395,73 @@ unsigned long Process::pid() const noexcept
 #endif
 }
 
+core::Status Process::identity_for_pid(unsigned long pid, std::string& value)
+{
+    value.clear();
+    if (pid == 0UL)
+        return core::Status::error(core::ErrorCode::InvalidArgument,
+                                   "process ID must be non-zero");
+#if defined(_WIN32)
+    const auto process = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE,
+                                     static_cast<DWORD>(pid));
+    if (!process) {
+        const auto error = GetLastError();
+        if (error == ERROR_INVALID_PARAMETER)
+            return core::Status::error(core::ErrorCode::NotFound,
+                                       "process ID does not exist", error);
+        return core::Status::error(core::ErrorCode::Io,
+                                   "failed to open process for identity query", error);
+    }
+    FILETIME creation_time{};
+    FILETIME exit_time{};
+    FILETIME kernel_time{};
+    FILETIME user_time{};
+    const BOOL queried = GetProcessTimes(process, &creation_time, &exit_time,
+                                         &kernel_time, &user_time);
+    const auto error = queried ? ERROR_SUCCESS : GetLastError();
+    static_cast<void>(CloseHandle(process));
+    if (!queried)
+        return core::Status::error(core::ErrorCode::Io, "GetProcessTimes failed", error);
+    const auto ticks = (static_cast<std::uint64_t>(creation_time.dwHighDateTime) << 32U)
+        | static_cast<std::uint64_t>(creation_time.dwLowDateTime);
+    value = "win:" + std::to_string(pid) + ":" + std::to_string(ticks);
+#elif defined(__APPLE__)
+    proc_bsdinfo info{};
+    const int bytes = proc_pidinfo(static_cast<int>(pid), PROC_PIDTBSDINFO, 0,
+                                   &info, static_cast<int>(sizeof(info)));
+    if (bytes != static_cast<int>(sizeof(info)))
+        return core::Status::error(bytes == 0 ? core::ErrorCode::NotFound : core::ErrorCode::Io,
+                                   "failed to query macOS process identity", errno);
+    value = "macos:" + std::to_string(pid) + ":"
+        + std::to_string(info.pbi_start_tvsec) + ":"
+        + std::to_string(info.pbi_start_tvusec);
+#else
+    const auto path = std::string{"/proc/"} + std::to_string(pid) + "/stat";
+    std::ifstream stat_file(path);
+    std::string stat_line;
+    if (!stat_file || !std::getline(stat_file, stat_line))
+        return core::Status::error(errno == ENOENT ? core::ErrorCode::NotFound
+                                                   : core::ErrorCode::Io,
+                                   "failed to read Linux process identity", errno);
+    const auto command_end = stat_line.rfind(')');
+    if (command_end == std::string::npos || command_end + 1U >= stat_line.size())
+        return core::Status::error(core::ErrorCode::Protocol,
+                                   "Linux process stat record is malformed");
+    std::istringstream fields{stat_line.substr(command_end + 1U)};
+    std::string field;
+    for (int index = 0; index < 19; ++index) {
+        if (!(fields >> field))
+            return core::Status::error(core::ErrorCode::Protocol,
+                                       "Linux process stat record is truncated");
+    }
+    if (!(fields >> field))
+        return core::Status::error(core::ErrorCode::Protocol,
+                                   "Linux process start time is missing");
+    value = "linux:" + std::to_string(pid) + ":" + field;
+#endif
+    return core::Status::ok();
+}
+
 core::Status current_process_identity(std::string& value)
 {
     value.clear();
