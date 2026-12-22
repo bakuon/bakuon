@@ -402,6 +402,9 @@ core::Status Process::identity_for_pid(unsigned long pid, std::string& value)
         return core::Status::error(core::ErrorCode::InvalidArgument,
                                    "process ID must be non-zero");
 #if defined(_WIN32)
+    if (pid > static_cast<unsigned long>(std::numeric_limits<DWORD>::max()))
+        return core::Status::error(core::ErrorCode::InvalidArgument,
+                                   "process ID exceeds the Windows PID range");
     const auto process = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION | SYNCHRONIZE, FALSE,
                                      static_cast<DWORD>(pid));
     if (!process) {
