@@ -381,8 +381,13 @@ std::optional<RecoveryManifest> RecoveryManifestStore::load(
     const auto size = std::filesystem::file_size(path, error);
     if (error)
     {
-        status = core::Status::error(core::ErrorCode::Io,
-                                     "failed to read recovery manifest size", error.value());
+        if (error == std::errc::no_such_file_or_directory) {
+            status = core::Status::error(core::ErrorCode::NotFound,
+                                         "recovery manifest does not exist", error.value());
+        } else {
+            status = core::Status::error(core::ErrorCode::Io,
+                                         "failed to read recovery manifest size", error.value());
+        }
         return std::nullopt;
     }
     if (size > kMaximumFileSize || size < kMagic.size() + 12U)
