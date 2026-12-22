@@ -7,8 +7,8 @@
 #include <chrono>
 #include <cstdlib>
 #include <iostream>
+#include <algorithm>
 #include <filesystem>
-#include <ranges>
 #include <limits>
 #include <string>
 #include <string_view>
