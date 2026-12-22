@@ -336,3 +336,6 @@ P0.6a 的设计边界记录于 [ADR 0012](../adr/0012-shared-memory-segment-abi.
 
 
 **当前实现切片（Supervisor Recovery Manifest 生命周期记录，待 CI 验收）：** `Supervisor::start()` 在持有 RuntimeLock 后加载 Manifest；缺失文件按首次启动处理，损坏/不支持/不可读状态拒绝启动，存在未回收 Worker 记录时保留原文件并 fail closed。新 Runtime 的空 Manifest 在启动 Worker 前持久化。初始、动态和替换 Worker 均在 `Process::launch()` 前写入 Pending 记录，并在握手 ACK 前写入 Process Instance ID 与 OS process incarnation identity。正常 stop 只有在 Worker wait/reap 与 token 清理成功后才移除记录。Manifest process identity 校验也已适配平台身份字符串中的冒号。该切片尚未实现替代 Supervisor 对旧 Worker 的终止证明，因此非空旧 Manifest 会阻止启动；共享内存 allow-list 清理与 hard-crash 多进程测试仍是后续任务。
+
+
+**当前实现切片（PID 到 OS 进程实例身份查询）：** 新增 `Process::identity_for_pid()`，可在 Windows/Linux/macOS 根据 PID 查询 OS process-incarnation identity，并与 `Process::identity()` 的进程句柄查询结果进行回归比对。该接口只提供 PID 复用防护所需的身份查询基础，不发送终止信号、不等待进程退出，也不构成 Worker 终止证明；Supervisor 对非空旧 Worker Manifest 仍保持 fail-closed。
