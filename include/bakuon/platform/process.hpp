@@ -9,6 +9,8 @@
 
 namespace bakuon::platform {
 
+[[nodiscard]] core::Status current_process_identity(std::string& value);
+
 struct ProcessSpec
 {
     std::string              executable;
