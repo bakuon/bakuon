@@ -159,6 +159,17 @@ if(BAKUON_BUILD_TESTS)
     add_test(NAME bakuon.supervisor.recovery_manifest COMMAND bakuon-recovery-manifest-tests)
     set_tests_properties(bakuon.supervisor.recovery_manifest PROPERTIES TIMEOUT 10)
 
+    add_executable(bakuon-supervisor-runtime-lock-integration
+                   tests/integration/test_supervisor_runtime_lock.cpp)
+    target_link_libraries(bakuon-supervisor-runtime-lock-integration
+                          PRIVATE bakuon::supervisor bakuon::warnings)
+    add_dependencies(bakuon-supervisor-runtime-lock-integration bakuon_worker)
+    add_test(
+        NAME bakuon.supervisor.runtime_lock.integration
+        COMMAND bakuon-supervisor-runtime-lock-integration $<TARGET_FILE:bakuon_worker>
+    )
+    set_tests_properties(bakuon.supervisor.runtime_lock.integration PROPERTIES TIMEOUT 30)
+
     add_executable(bakuon-process-identity-tests tests/unit/test_process_identity.cpp)
     target_link_libraries(bakuon-process-identity-tests PRIVATE bakuon::platform bakuon::warnings)
     add_test(NAME bakuon.platform.process_identity COMMAND bakuon-process-identity-tests)
