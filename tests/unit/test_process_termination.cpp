@@ -81,24 +81,27 @@ int main(int argc, char** argv)
         return EXIT_FAILURE;
     }
 
+    int exit_code{};
+    bakuon::core::Status wait_status;
+    std::thread reaper([&child, &wait_status, &exit_code] {
+        wait_status = child.wait(5000, exit_code);
+    });
+
     const auto termination_status = bakuon::platform::wait_for_worker_termination(
         child_pid, child_identity, child_token_name, 5s);
+    reaper.join();
     if (!termination_status) {
         std::cerr << termination_status.message << '\n';
-        static_cast<void>(child.terminate());
+        return EXIT_FAILURE;
+    }
+    if (!wait_status || exit_code != 0) {
+        std::cerr << "child process did not exit successfully\n";
         return EXIT_FAILURE;
     }
 
     const auto remove_status = bakuon::platform::ProcessLivenessToken::remove(child_token_name);
     if (!remove_status) {
         std::cerr << remove_status.message << '\n';
-        return EXIT_FAILURE;
-    }
-
-    int exit_code{};
-    const auto wait_status = child.wait(1000, exit_code);
-    if (!wait_status || exit_code != 0) {
-        std::cerr << "child process did not exit successfully\n";
         return EXIT_FAILURE;
     }
 
