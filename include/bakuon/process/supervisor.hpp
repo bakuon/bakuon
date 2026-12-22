@@ -5,6 +5,7 @@
 #include <bakuon/process/restart_policy.hpp>
 #include <bakuon/process/native_handle_transfer_registry.hpp>
 #include <bakuon/resource/resource_registry.hpp>
+#include <bakuon/platform/runtime_lock.hpp>
 
 #include <chrono>
 #include <cstddef>
@@ -153,6 +154,7 @@ private:
     std::shared_ptr<ipc::AsyncSerialExecutor> control_executor_;
     std::thread reconnect_thread_;
     RestartPolicyConfig restart_policy_config_;
+    platform::RuntimeLock runtime_lock_;
 };
 
 } // namespace bakuon::supervisor
