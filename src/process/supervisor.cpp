@@ -485,8 +485,8 @@ template <typename State>
     const std::shared_ptr<State>& state, std::string_view name)
 {
     std::lock_guard lock(state->manifest_mutex);
-    if (std::ranges::find(state->manifest.shared_memory_names, name)
-        != state->manifest.shared_memory_names.end()) {
+    if (std::ranges::any_of(state->manifest.shared_memory_names,
+            [name](const std::string& candidate) { return candidate == name; })) {
         return core::Status::ok();
     }
 
@@ -510,8 +510,10 @@ template <typename State>
     }
 
     std::lock_guard lock(state->manifest_mutex);
-    const auto found = std::ranges::find(
-        state->manifest.shared_memory_names, name);
+    const auto found = std::find_if(
+        state->manifest.shared_memory_names.begin(),
+        state->manifest.shared_memory_names.end(),
+        [name](const std::string& candidate) { return candidate == name; });
     if (found == state->manifest.shared_memory_names.end())
         return core::Status::ok();
 
