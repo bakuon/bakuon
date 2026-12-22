@@ -2,6 +2,7 @@
 #include <bakuon/memory/shared_memory_segment.hpp>
 #include <bakuon/platform/platform.hpp>
 #include <bakuon/platform/process.hpp>
+#include <bakuon/platform/process_liveness_token.hpp>
 #include <bakuon/process/recovery_manifest.hpp>
 #include <bakuon/process/supervisor.hpp>
 
@@ -154,6 +155,21 @@ int main(int argc, char** argv)
     status = crashed_supervisor.wait(5000, supervisor_exit_code);
     if (!require(static_cast<bool>(status), "hard-terminated Supervisor was not reaped"))
         return EXIT_FAILURE;
+
+    bool old_worker_token_held{};
+    status = bakuon::platform::ProcessLivenessToken::probe(
+        stale_manifest->workers.front().liveness_token_name, old_worker_token_held);
+    if (!require(static_cast<bool>(status), "failed to probe old Worker liveness token"))
+        return EXIT_FAILURE;
+#if defined(_WIN32)
+    if (!require(!old_worker_token_held,
+                 "Windows Job Object did not release the old Worker liveness token"))
+        return EXIT_FAILURE;
+#else
+    if (!require(old_worker_token_held,
+                 "POSIX Worker exited before replacement recovery exercised its reconnect window"))
+        return EXIT_FAILURE;
+#endif
 
     const auto pool_size = bakuon::memory::FixedBufferPool::required_size(2U, 64U, 64U);
     if (!require(pool_size.has_value(), "failed to calculate Buffer Pool fixture size"))
