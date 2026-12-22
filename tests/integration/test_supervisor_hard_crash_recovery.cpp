@@ -51,6 +51,7 @@ int run_supervisor_child(
     if (!segment)
         return EXIT_FAILURE;
 
+    bakuon::memory::MemoryError pool_error{};
     auto pool = bakuon::memory::FixedBufferPool::create(
         segment, pool_offset, 2U, 64U, 64U, pool_error);
     if (!pool
@@ -154,7 +155,6 @@ int main(int argc, char** argv)
         return EXIT_FAILURE;
 
     bakuon::memory::SegmentError segment_error{};
-    bakuon::memory::MemoryError pool_error{};
     auto stale_segment = bakuon::memory::SharedMemorySegment::open(
         segment_name,
         static_cast<std::size_t>(sizeof(bakuon::memory::SegmentHeader))
