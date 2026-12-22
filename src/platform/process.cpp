@@ -402,7 +402,7 @@ core::Status Process::identity_for_pid(unsigned long pid, std::string& value)
         return core::Status::error(core::ErrorCode::InvalidArgument,
                                    "process ID must be non-zero");
 #if defined(_WIN32)
-    const auto process = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE,
+    const auto process = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION | SYNCHRONIZE, FALSE,
                                      static_cast<DWORD>(pid));
     if (!process) {
         const auto error = GetLastError();
