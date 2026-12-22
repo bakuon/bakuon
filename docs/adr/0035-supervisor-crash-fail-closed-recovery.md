@@ -79,6 +79,7 @@ A replacement Supervisor must not interpret a stale PID, a disconnected IPC chan
 This slice does **not** yet persist token names into `RecoveryManifest`, wire `RuntimeLock` and manifest loading into Supervisor startup, implement parent-death watchdog behavior, or perform process termination/recovery and shared-memory cleanup. Those remain subsequent P0.6e work.
 
 - The platform layer now exposes `current_process_identity()` so the Supervisor can persist its own OS incarnation identity, rather than substituting a Runtime Instance ID or PID. The value uses the same platform-specific identity format as `Process::identity()` and is covered by a stability test. This is a prerequisite for the Supervisor Manifest lifecycle integration; it does not by itself enable crash recovery.
+- Recovery Manifest Worker records may now represent a pending launch by storing the Worker ID and pre-created liveness-token name while leaving both process identity fields empty. The two process identity fields must be either both empty or both valid; partially populated records are rejected. This allows a future Supervisor launch path to durably register the child fence before process creation, then atomically complete the record with the OS process incarnation and Worker Process Instance ID before acknowledging the Worker handshake. A pending record is intentionally not evidence of process death and must cause recovery to fail closed until a platform-specific proof can be established.
 
 ## Validation
 
