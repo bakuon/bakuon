@@ -80,6 +80,10 @@ This slice does **not** yet persist token names into `RecoveryManifest`, wire `R
 
 - The platform layer now exposes `current_process_identity()` so the Supervisor can persist its own OS incarnation identity, rather than substituting a Runtime Instance ID or PID. The value uses the same platform-specific identity format as `Process::identity()` and is covered by a stability test. This is a prerequisite for the Supervisor Manifest lifecycle integration; it does not by itself enable crash recovery.
 
+
+- Recovery Manifest Worker records may represent a pending launch by storing the Worker ID and pre-created liveness-token name while leaving both process identity fields empty. The two process identity fields must be either both empty or both valid; partially populated records are rejected. This enables durable registration before process creation and completion before acknowledging the Worker handshake. A pending record is not evidence of process death and must cause recovery to fail closed until a platform-specific proof can be established.
+- The manifest decoder accepts zero-length encoded strings so pending process identity fields can round-trip. Required fields remain protected by semantic manifest validation; empty values are not generally accepted.
+
 ## Validation
 
 - Unit tests cover manifest encoding/decoding, bounds, checksum, duplicate records, atomic replacement and corrupt/truncated input.

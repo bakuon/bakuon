@@ -85,8 +85,7 @@ public:
     [[nodiscard]] bool read_string(std::string& value)
     {
         std::uint32_t length{};
-        if (!read_u32(length) || length == 0U || length > kMaximumStringLength
-            || remaining() < length)
+        if (!read_u32(length) || length > kMaximumStringLength || remaining() < length)
             return false;
         value.clear();
         value.reserve(length);
