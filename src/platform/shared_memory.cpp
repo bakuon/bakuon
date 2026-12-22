@@ -219,7 +219,7 @@ SharedMemory SharedMemory::open(std::string_view name, std::size_t size, SharedM
     return out;
 }
 
-bool SharedMemory::remove(std::string_view name, SharedMemoryError& error) noexcept
+bool SharedMemory::remove(std::string_view name, SharedMemoryError& error)
 {
     error = SharedMemoryError::None;
     if (!valid_name(name)) {
@@ -237,7 +237,7 @@ bool SharedMemory::remove(std::string_view name, SharedMemoryError& error) noexc
         error = SharedMemoryError::NotFound;
         return true;
     }
-    error = SharedMemoryError::CreateFailed;
+    error = SharedMemoryError::RemoveFailed;
     return false;
 #endif
 }
@@ -282,6 +282,7 @@ std::string_view to_string(SharedMemoryError e) noexcept
     case SharedMemoryError::CreateFailed   : return "create_failed";
     case SharedMemoryError::OpenFailed     : return "open_failed";
     case SharedMemoryError::MapFailed      : return "map_failed";
+    case SharedMemoryError::RemoveFailed   : return "remove_failed";
     case SharedMemoryError::BoundsViolation: return "bounds_violation";
     case SharedMemoryError::Unsupported    : return "unsupported";
     }
