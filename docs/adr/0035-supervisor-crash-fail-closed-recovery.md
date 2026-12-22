@@ -86,6 +86,12 @@ Supervisor now uses the same per-user temporary-directory namespace as `RuntimeL
 
 - Pending Worker records are accepted by manifest semantic validation only when both process identity fields are empty; completed records require both fields to be valid and unique by Process Instance ID. The decoder accepts zero-length strings as an encoding primitive, while required-field and paired-identity rules remain enforced by semantic validation. Regression coverage exercises pending round-trip and partial-identity rejection.
 
+## End-to-End Hard-Crash Validation Slice
+
+The integration target `bakuon.supervisor.hard_crash_recovery.integration` launches a real Supervisor in a separate process, waits until its Worker is Ready and a Buffer Pool segment is registered in the durable manifest, then hard-terminates the Supervisor process without calling `Supervisor::stop()`. It confirms that the old manifest contains the Worker incarnation and exact shared-memory allow-list entry, and that the shared-memory object remains present before replacement recovery.
+
+A replacement Supervisor is then started through the normal public lifecycle. The test requires startup recovery to prove the old Worker incarnation terminated, clean the old shared-memory object, publish a different Runtime Instance ID, and launch a Worker with a different Process Instance ID. It also checks that the replacement manifest contains only the new Worker record and no stale shared-memory names. The test uses the existing platform termination semantics: Windows Job Object kill-on-close and POSIX Worker reconnect deadline/self-exit. This is an end-to-end process-level test; it does not simulate power loss or filesystem/device failure.
+
 ## Validation
 
 - Unit tests cover manifest encoding/decoding, bounds, checksum, duplicate records, atomic replacement and corrupt/truncated input.
