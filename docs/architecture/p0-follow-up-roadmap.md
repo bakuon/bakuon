@@ -323,7 +323,7 @@ P0.6a 的设计边界记录于 [ADR 0012](../adr/0012-shared-memory-segment-abi.
 - 只清理 Manifest 中明确登记的 POSIX shared-memory 名称；未登记对象宁可保留为 orphan，也不能猜测删除。
 - 增加真实多进程测试：hard-kill Supervisor、启动替代 Supervisor、验证旧 Worker 终止、旧身份隔离、共享内存清理和新 Runtime 启动。
 
-当前仅完成架构决策与 ADR；跨平台 Runtime Lock、Manifest、Worker liveness token、进程身份校验、清理流程及故障注入测试仍待实现和四平台 CI 验证。
+已完成 Runtime Lock、Manifest Store、Worker liveness token、进程身份原语，以及 Supervisor Manifest 生命周期记录的首个实现切片；旧 Worker 终止证明、共享内存清理、hard-crash 多进程恢复验收和四平台 CI 仍待完成。
 
 **后续实现切片（进程实例身份查询）：** 新增 `Process::identity()`，在 Windows 通过进程句柄读取 PID + creation FILETIME，在 Linux 读取 `/proc/<pid>/stat` 的 starttime，在 macOS 读取 `proc_pidinfo(PROC_PIDTBSDINFO)` 的启动时间。身份查询失败返回错误，不以 PID 单独构成身份。该原语尚未接入 Recovery Manifest 或 Supervisor 恢复流程；Worker liveness token、终止证明与清理仍待后续切片。
 
@@ -333,3 +333,6 @@ P0.6a 的设计边界记录于 [ADR 0012](../adr/0012-shared-memory-segment-abi.
 **当前实现切片（Supervisor RuntimeLock 生命周期接入）：** `Supervisor::start()` 在启动执行服务前取得固定 per-user RuntimeLock；锁在整个 Supervisor 运行期间保持，启动失败和成功停止路径释放。新增真实 Worker 集成测试，验证第二个并发 Supervisor 被拒绝，以及第一个停止后锁可重新取得。该切片尚未加载旧 Manifest、证明旧 Worker 终止或清理共享内存。
 
 **当前实现切片（Worker Liveness Token）：** 新增 `ProcessLivenessToken`，每个 Worker incarnation 在进程启动前创建独立 token。POSIX 使用继承的文件描述符与 `flock`；Windows 使用继承的独占文件句柄。`Process::launch` 只继承显式指定的 token handle，Worker 启动后接管并阻止自动继承到后续 exec/CreateProcess 后代；POSIX fork-only 子进程仍可能暂时持有描述符，因此恢复时必须 fail closed。Supervisor 初始 Worker、动态 Worker 和自动替换 Worker 均使用新 token；单元测试覆盖正常退出与强制终止后的 token 释放。该切片尚未将 token name 持久化到 Recovery Manifest，也未实现 token probe 与进程身份联合判定、parent-death watchdog、Supervisor startup recovery 或共享内存清理。
+
+
+**当前实现切片（Supervisor Recovery Manifest 生命周期记录，待 CI 验收）：** `Supervisor::start()` 在持有 RuntimeLock 后加载 Manifest；缺失文件按首次启动处理，损坏/不支持/不可读状态拒绝启动，存在未回收 Worker 记录时保留原文件并 fail closed。新 Runtime 的空 Manifest 在启动 Worker 前持久化。初始、动态和替换 Worker 均在 `Process::launch()` 前写入 Pending 记录，并在握手 ACK 前写入 Process Instance ID 与 OS process incarnation identity。正常 stop 只有在 Worker wait/reap 与 token 清理成功后才移除记录。Manifest process identity 校验也已适配平台身份字符串中的冒号。该切片尚未实现替代 Supervisor 对旧 Worker 的终止证明，因此非空旧 Manifest 会阻止启动；共享内存 allow-list 清理与 hard-crash 多进程测试仍是后续任务。
