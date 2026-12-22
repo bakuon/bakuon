@@ -486,7 +486,7 @@ template <typename State>
 {
     std::lock_guard lock(state->manifest_mutex);
     if (std::ranges::any_of(state->manifest.shared_memory_names,
-            [name](const std::string& candidate) { return candidate == name; })) {
+            [name](const std::string& candidate) { return candidate.compare(name) == 0; })) {
         return core::Status::ok();
     }
 
