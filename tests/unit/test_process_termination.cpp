@@ -7,6 +7,7 @@
 #include <cstdlib>
 #include <iostream>
 #include <string>
+#include <system_error>
 #include <thread>
 
 int main(int argc, char** argv)
@@ -31,12 +32,6 @@ int main(int argc, char** argv)
         std::this_thread::sleep_for(2s);
         return EXIT_SUCCESS;
     }
-
-    std::string supervisor_identity;
-    const auto supervisor_status =
-        bakuon::platform::current_process_identity(supervisor_identity);
-    if (!supervisor_status)
-        return EXIT_FAILURE;
 
     const auto token_name = std::string{"proof-"}
         + std::to_string(static_cast<unsigned long>(
