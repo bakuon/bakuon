@@ -345,3 +345,6 @@ P0.6a 的设计边界记录于 [ADR 0012](../adr/0012-shared-memory-segment-abi.
 
 
 **当前实现切片（Supervisor 启动时接入 Worker 终止证明）：** Supervisor::start() 在取得 RuntimeLock 并加载 Recovery Manifest 后，对每条已完成的 Worker 记录解析平台身份中的 PID，并调用 wait_for_worker_termination() 联合验证进程实例身份消失与 liveness token 释放。所有 Worker 均验证成功后，才将 Worker 记录列表持久化清空并移除对应 token，随后创建全新的 Runtime Instance ID。Pending Worker 记录、无效/跨平台身份、token 缺失或仍被持有、身份查询错误和超时均 fail closed，并保留旧 Manifest。若 Manifest 仍登记共享内存名称，本切片拒绝继续启动，避免在共享内存清理尚未实现时丢弃 allow-list。集成测试覆盖 Pending 记录拒绝，以及真实子进程退出/reap 后的成功恢复。该切片不发送终止信号、不清理共享内存，也不覆盖 Supervisor hard-kill 全链路；共享内存 allow-list 清理和 hard-crash 多进程测试仍待后续切片。
+
+
+**当前实现切片（Manifest 共享内存 allow-list 清理）：** Supervisor 在 Buffer Pool/MPSC Event Queue session 成功打开共享内存段后，将逻辑名称持久化到 Recovery Manifest；同一段被多个 session 引用时只登记一次。最后一个 session 注销时，先按平台语义移除共享内存对象，再提交 Manifest 名称删除；若提交失败，旧 allow-list 保留以便恢复重试。替代 Supervisor 启动时，必须先完成全部旧 Worker 的进程实例身份与 liveness token 联合终止证明，随后只清理 Manifest 登记的名称；POSIX 使用 shm_unlink，对象已不存在视为幂等成功，Windows 依赖最后一个内核句柄关闭回收命名映射。只有全部清理成功才同时清空 Worker 与 shared-memory allow-list 并持久化；任何部分失败均保留旧 Manifest，阻止新 Runtime 启动。测试覆盖 Pending Worker 阻止清理、确认旧 Worker 退出后清理 allow-list，以及平台显式移除语义。当前尚未覆盖 Supervisor hard-kill 到替代 Supervisor 的完整故障注入链路；本地构建/测试状态须与 CI 分开记录。
