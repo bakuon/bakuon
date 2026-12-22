@@ -78,6 +78,8 @@ A replacement Supervisor must not interpret a stale PID, a disconnected IPC chan
 
 This slice does **not** yet persist token names into `RecoveryManifest`, wire `RuntimeLock` and manifest loading into Supervisor startup, implement parent-death watchdog behavior, or perform process termination/recovery and shared-memory cleanup. Those remain subsequent P0.6e work.
 
+- The platform layer now exposes `current_process_identity()` so the Supervisor can persist its own OS incarnation identity, rather than substituting a Runtime Instance ID or PID. The value uses the same platform-specific identity format as `Process::identity()` and is covered by a stability test. This is a prerequisite for the Supervisor Manifest lifecycle integration; it does not by itself enable crash recovery.
+
 ## Validation
 
 - Unit tests cover manifest encoding/decoding, bounds, checksum, duplicate records, atomic replacement and corrupt/truncated input.
