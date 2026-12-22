@@ -1,3 +1,4 @@
+#include <bakuon/memory/shared_memory_segment.hpp>
 #include <bakuon/platform/platform.hpp>
 #include <bakuon/platform/process.hpp>
 #include <bakuon/platform/process_liveness_token.hpp>
@@ -84,6 +85,16 @@ int main(int argc, char** argv)
         .process_instance_id = {},
         .process_identity = {},
         .liveness_token_name = "orphan-token"});
+
+    const auto shared_memory_name = std::string{"recovery-segment-"}
+        + bakuon::platform::make_process_instance_id();
+    bakuon::memory::SegmentError segment_error{};
+    auto shared_segment = bakuon::memory::SharedMemorySegment::create(
+        shared_memory_name, 4096U, 8101U, 0U, segment_error);
+    if (!require(static_cast<bool>(shared_segment),
+                 "failed to create recovery shared-memory fixture"))
+        return EXIT_FAILURE;
+    stale_manifest.shared_memory_names.push_back(shared_memory_name);
     status = bakuon::process::RecoveryManifestStore::save(manifest_path, stale_manifest);
     if (!require(static_cast<bool>(status), "failed to seed stale recovery manifest"))
         return EXIT_FAILURE;
@@ -102,6 +113,12 @@ int main(int argc, char** argv)
                      && preserved->workers.size() == 1U
                      && preserved->workers.front().worker_id == "orphan-worker",
                  "failed startup overwrote or removed the Pending Worker record"))
+        return EXIT_FAILURE;
+
+    auto pending_segment_open = bakuon::memory::SharedMemorySegment::open(
+        shared_memory_name, 4096U, segment_error);
+    if (!require(static_cast<bool>(pending_segment_open),
+                 "Pending Worker recovery removed shared memory before death proof"))
         return EXIT_FAILURE;
 
     bakuon::platform::ProcessLivenessToken token;
@@ -158,9 +175,22 @@ int main(int argc, char** argv)
     const bool fresh_manifest = load_status && recovered_manifest.has_value()
         && recovered_manifest->runtime_instance_id != "stale-runtime"
         && recovered_manifest->workers.empty();
+
+    const bool shared_memory_cleared = recovered_manifest.has_value()
+        && recovered_manifest->shared_memory_names.empty();
+#if !defined(_WIN32)
+    auto removed_segment = bakuon::memory::SharedMemorySegment::open(
+        shared_memory_name, 4096U, segment_error);
+    const bool shared_memory_unlinked = !removed_segment
+        && segment_error == bakuon::memory::SegmentError::NotFound;
+#else
+    auto retained_segment = bakuon::memory::SharedMemorySegment::open(
+        shared_memory_name, 4096U, segment_error);
+    const bool shared_memory_unlinked = static_cast<bool>(retained_segment);
+#endif
     std::error_code ignored;
     std::filesystem::remove(manifest_path, ignored);
-    return require(fresh_manifest,
-                   "successful recovery did not publish a fresh empty Worker manifest")
+    return require(fresh_manifest && shared_memory_cleared && shared_memory_unlinked,
+                   "recovery did not clean allow-listed shared memory and publish a fresh manifest")
         ? EXIT_SUCCESS : EXIT_FAILURE;
 }
