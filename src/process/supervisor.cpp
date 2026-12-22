@@ -350,13 +350,6 @@ struct Supervisor::SharedState final {
 };
 
 template <typename State>
-[[nodiscard]] core::Status persist_manifest(const std::shared_ptr<State>& state)
-{
-    std::lock_guard lock(state->manifest_mutex);
-    return process::RecoveryManifestStore::save(state->manifest_path, state->manifest);
-}
-
-template <typename State>
 [[nodiscard]] core::Status record_pending_worker(
     const std::shared_ptr<State>& state,
     std::string_view worker_id, std::string_view liveness_token_name)
@@ -651,15 +644,6 @@ void Supervisor::reconnect_monitor(
         if (!valid_handshake)
             return core::Status::error(core::ErrorCode::Protocol,
                                        "Worker reconnect handshake identity is invalid");
-
-        std::string worker_process_identity;
-        status = session->process.identity(worker_process_identity);
-        if (!status)
-            return fail_start(status);
-        status = complete_worker_record(state_, worker_id,
-            hello.source_instance_id(), worker_process_identity);
-        if (!status)
-            return fail_start(status);
 
         if (replacement_process) {
             std::string worker_process_identity;
@@ -1556,6 +1540,15 @@ core::Status Supervisor::start(std::string_view worker_executable,
             }
             (void)transition(session->info, WorkerState::Handshaking);
         });
+
+        std::string worker_process_identity;
+        status = session->process.identity(worker_process_identity);
+        if (!status)
+            return fail_start(status);
+        status = complete_worker_record(state_, worker_id,
+            hello.source_instance_id(), worker_process_identity);
+        if (!status)
+            return fail_start(status);
 
         auto acknowledgement = ipc::make_envelope();
         acknowledgement.set_runtime_instance_id(runtime_id);
