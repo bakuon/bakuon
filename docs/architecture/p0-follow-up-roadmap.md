@@ -342,3 +342,6 @@ P0.6a 的设计边界记录于 [ADR 0012](../adr/0012-shared-memory-segment-abi.
 
 
 **当前实现切片（Worker 进程终止联合确认）：** 新增平台层 `wait_for_worker_termination()`，以 Manifest 中记录的 PID、OS process-incarnation identity 和 liveness token name 为输入。只有记录的进程实例不再存在且 token 对象仍存在但已释放时才返回成功；PID 已复用但 token 仍被持有时继续等待，身份查询错误、token 缺失/探测失败或超时均失败关闭。Windows 通过带 SYNCHRONIZE 权限的进程句柄识别已退出实例；POSIX 等待进程身份消失与继承 token 锁释放。新增真实子进程单元测试覆盖身份不匹配但 token 仍持有时不得误判，以及进程退出/reap 后联合确认成功。该切片尚未接入替代 Supervisor 的 Manifest 启动恢复路径，不发送终止信号、不清理共享内存；下一切片再把该证明接入启动 fail-closed 流程。
+
+
+**当前实现切片（Supervisor 启动时接入 Worker 终止证明）：** Supervisor::start() 在取得 RuntimeLock 并加载 Recovery Manifest 后，对每条已完成的 Worker 记录解析平台身份中的 PID，并调用 wait_for_worker_termination() 联合验证进程实例身份消失与 liveness token 释放。所有 Worker 均验证成功后，才将 Worker 记录列表持久化清空并移除对应 token，随后创建全新的 Runtime Instance ID。Pending Worker 记录、无效/跨平台身份、token 缺失或仍被持有、身份查询错误和超时均 fail closed，并保留旧 Manifest。若 Manifest 仍登记共享内存名称，本切片拒绝继续启动，避免在共享内存清理尚未实现时丢弃 allow-list。集成测试覆盖 Pending 记录拒绝，以及真实子进程退出/reap 后的成功恢复。该切片不发送终止信号、不清理共享内存，也不覆盖 Supervisor hard-kill 全链路；共享内存 allow-list 清理和 hard-crash 多进程测试仍待后续切片。
