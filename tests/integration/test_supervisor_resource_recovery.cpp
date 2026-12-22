@@ -1,4 +1,5 @@
 #include <bakuon/process/supervisor.hpp>
+#include <bakuon/process/recovery_manifest.hpp>
 #include <bakuon/memory/data_plane.hpp>
 #include <bakuon/memory/shared_memory_segment.hpp>
 #include <bakuon/platform/platform.hpp>
@@ -6,6 +7,8 @@
 #include <chrono>
 #include <cstdlib>
 #include <iostream>
+#include <filesystem>
+#include <ranges>
 #include <limits>
 #include <string>
 #include <string_view>
@@ -203,6 +206,25 @@ int main(int argc, char** argv)
             unrelated_queue_session_id, second_worker->process_instance_id)) {
         (void)supervisor.stop();
         return fail("Could not register and attach the Supervisor MPSC Event Queue sessions");
+    }
+
+    bakuon::core::Status manifest_status;
+    const auto manifest_path = std::filesystem::temp_directory_path()
+        / "bakuon-default-runtime.recovery";
+    const auto active_manifest = bakuon::process::RecoveryManifestStore::load(
+        manifest_path, manifest_status);
+    const bool tracked_pool = active_manifest.has_value()
+        && std::ranges::any_of(active_manifest->shared_memory_names,
+            [&segment_name](const std::string& name) { return name == segment_name; });
+    const bool tracked_queue = active_manifest.has_value()
+        && std::ranges::any_of(active_manifest->shared_memory_names,
+            [&queue_segment_name](const std::string& name) {
+                return name == queue_segment_name;
+            });
+    if (!manifest_status || !tracked_pool || !tracked_queue
+        || active_manifest->shared_memory_names.size() != 2U) {
+        (void)supervisor.stop();
+        return fail("Recovery Manifest did not deduplicate and persist shared-memory session names");
     }
     if (event_queue.try_push(bakuon::memory::MemoryEvent{1U, 7U, 1U, 42U, 0U})
             != bakuon::memory::QueueStatus::Success
