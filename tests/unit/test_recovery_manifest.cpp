@@ -25,6 +25,11 @@ int main()
     std::error_code ignored;
     std::filesystem::remove(path, ignored);
 
+    bakuon::core::Status load_status;
+    auto missing = bakuon::process::RecoveryManifestStore::load(path, load_status);
+    require(!missing.has_value() && load_status.code == bakuon::core::ErrorCode::NotFound,
+            "missing manifest was not distinguished from an I/O failure");
+
     bakuon::process::RecoveryManifest manifest;
     manifest.runtime_instance_id = "runtime-001";
     manifest.supervisor_process_identity = "pid-100-start-200";
@@ -38,7 +43,6 @@ int main()
     const auto save_status = bakuon::process::RecoveryManifestStore::save(path, manifest);
     require(static_cast<bool>(save_status), "manifest save failed");
 
-    bakuon::core::Status load_status;
     auto loaded = bakuon::process::RecoveryManifestStore::load(path, load_status);
     require(static_cast<bool>(load_status) && loaded.has_value(),
             "saved manifest could not be loaded");
