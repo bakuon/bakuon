@@ -177,6 +177,18 @@ int main(int argc, char** argv)
                  "partial cleanup discarded the durable recovery allow-list"))
         return EXIT_FAILURE;
 
+    auto partially_removed_segment = bakuon::memory::SharedMemorySegment::open(
+        shared_memory_name, 4096U, segment_error);
+#if defined(_WIN32)
+    const bool first_cleanup_completed = static_cast<bool>(partially_removed_segment);
+#else
+    const bool first_cleanup_completed = !partially_removed_segment
+        && segment_error == bakuon::memory::SegmentError::NotFound;
+#endif
+    if (!require(first_cleanup_completed,
+                 "partial cleanup did not apply the first allow-listed removal"))
+        return EXIT_FAILURE;
+
     stale_manifest.shared_memory_names.pop_back();
     status = bakuon::process::RecoveryManifestStore::save(manifest_path, stale_manifest);
     if (!require(static_cast<bool>(status), "failed to repair the test recovery allow-list"))
