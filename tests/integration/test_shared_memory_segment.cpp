@@ -1,6 +1,7 @@
 #include <bakuon/memory/shared_memory_segment.hpp>
 #include <bakuon/platform/platform.hpp>
 #include <bakuon/platform/process.hpp>
+#include <bakuon/platform/shared_memory.hpp>
 
 #include <charconv>
 #include <cstddef>
@@ -81,6 +82,28 @@ int consume(
     return EXIT_SUCCESS;
 }
 
+bool verify_shared_memory_removal()
+{
+    using bakuon::platform::SharedMemory;
+    using bakuon::platform::SharedMemoryError;
+
+    const auto name = "bakuon_shared_memory_remove_"
+        + bakuon::platform::make_process_instance_id();
+    SharedMemoryError error{};
+    auto mapping = SharedMemory::create(name, 4096U, error);
+    if (!mapping)
+        return false;
+    if (!SharedMemory::remove(name, error))
+        return false;
+
+    auto reopened = SharedMemory::open(name, 4096U, error);
+#if defined(_WIN32)
+    return static_cast<bool>(reopened);
+#else
+    return !reopened && error == SharedMemoryError::NotFound;
+#endif
+}
+
 int produce(std::string_view executable)
 {
     const auto name = "bakuon_segment_multiprocess_" + bakuon::platform::make_process_instance_id();
@@ -141,6 +164,11 @@ int produce(std::string_view executable)
     if (!updated_payload
         || std::memcmp(updated_payload->data(), kConsumerMessage, sizeof(kConsumerMessage)) != 0) {
         std::cerr << "producer did not observe consumer's shared-memory write\n";
+        return EXIT_FAILURE;
+    }
+
+    if (!verify_shared_memory_removal()) {
+        std::cerr << "explicit shared-memory removal did not follow platform semantics\n";
         return EXIT_FAILURE;
     }
 
