@@ -817,6 +817,10 @@ void Supervisor::reconnect_monitor(
 
     const auto schedule_restart = [&state, &executor](
         const std::shared_ptr<WorkerSession>& session, int exit_code) {
+        const auto manifest_status = remove_worker_record(state, session->info.id);
+        if (!manifest_status)
+            return manifest_status;
+
         std::string dead_process_instance_id;
         {
             std::lock_guard lock(state->mutex);
