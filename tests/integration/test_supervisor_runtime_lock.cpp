@@ -159,8 +159,27 @@ int main(int argc, char** argv)
     stale_manifest.workers.front().process_instance_id = "stale-process-instance";
     stale_manifest.workers.front().process_identity = child_identity;
     stale_manifest.workers.front().liveness_token_name = token_name;
+    stale_manifest.shared_memory_names.push_back("invalid.name");
     status = bakuon::process::RecoveryManifestStore::save(manifest_path, stale_manifest);
     if (!require(static_cast<bool>(status), "failed to persist completed stale Worker record"))
+        return EXIT_FAILURE;
+
+    bakuon::supervisor::Supervisor cleanup_blocked;
+    status = cleanup_blocked.start(argv[1], 1U);
+    if (!require(!status && status.code == bakuon::core::ErrorCode::Io,
+                 "shared-memory cleanup failure did not block Runtime startup"))
+        return EXIT_FAILURE;
+    const auto partially_cleaned = bakuon::process::RecoveryManifestStore::load(
+        manifest_path, load_status);
+    if (!require(load_status && partially_cleaned.has_value()
+                     && partially_cleaned->workers.size() == 1U
+                     && partially_cleaned->shared_memory_names.size() == 2U,
+                 "partial cleanup discarded the durable recovery allow-list"))
+        return EXIT_FAILURE;
+
+    stale_manifest.shared_memory_names.pop_back();
+    status = bakuon::process::RecoveryManifestStore::save(manifest_path, stale_manifest);
+    if (!require(static_cast<bool>(status), "failed to repair the test recovery allow-list"))
         return EXIT_FAILURE;
 
     bakuon::supervisor::Supervisor recovered;
