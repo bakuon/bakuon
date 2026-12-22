@@ -32,6 +32,7 @@ public:
     Process& operator=(Process&&) noexcept;
 
     [[nodiscard]] static core::Status launch(const ProcessSpec&, Process& out);
+    [[nodiscard]] static core::Status identity_for_pid(unsigned long pid, std::string& value);
     [[nodiscard]] bool                running() const noexcept;
     [[nodiscard]] core::Status        terminate(int exit_code = 1) noexcept;
     [[nodiscard]] core::Status        wait(int timeout_ms, int& exit_code) noexcept;
