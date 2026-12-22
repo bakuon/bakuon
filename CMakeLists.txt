@@ -160,6 +160,22 @@ if(BAKUON_BUILD_TESTS)
     add_test(NAME bakuon.supervisor.recovery_manifest COMMAND bakuon-recovery-manifest-tests)
     set_tests_properties(bakuon.supervisor.recovery_manifest PROPERTIES TIMEOUT 10)
 
+    add_executable(bakuon-supervisor-hard-crash-recovery-integration
+                   tests/integration/test_supervisor_hard_crash_recovery.cpp)
+    target_link_libraries(
+        bakuon-supervisor-hard-crash-recovery-integration
+        PRIVATE bakuon::supervisor bakuon::memory bakuon::platform bakuon::warnings
+    )
+    add_dependencies(bakuon-supervisor-hard-crash-recovery-integration bakuon_worker)
+    add_test(
+        NAME bakuon.supervisor.hard_crash_recovery.integration
+        COMMAND bakuon-supervisor-hard-crash-recovery-integration $<TARGET_FILE:bakuon_worker>
+    )
+    set_tests_properties(
+        bakuon.supervisor.hard_crash_recovery.integration
+        PROPERTIES TIMEOUT 45
+    )
+
     add_executable(bakuon-supervisor-runtime-lock-integration
                    tests/integration/test_supervisor_runtime_lock.cpp)
     target_link_libraries(bakuon-supervisor-runtime-lock-integration
