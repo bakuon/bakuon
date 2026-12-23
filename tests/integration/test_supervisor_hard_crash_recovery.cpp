@@ -10,6 +10,7 @@
 #include <bakuon/resource/resource_registry.hpp>
 
 #include <chrono>
+#include <charconv>
 #include <cstdint>
 #include <cstdlib>
 #include <filesystem>
@@ -36,6 +37,52 @@ namespace {
     if (!condition)
         std::cerr << message << '\n';
     return condition;
+}
+
+[[nodiscard]] std::optional<unsigned long> process_id_from_identity(
+    std::string_view identity)
+{
+    const auto prefix_end = identity.find(':');
+    if (prefix_end == std::string_view::npos)
+        return std::nullopt;
+    const auto pid_end = identity.find(':', prefix_end + 1U);
+    if (pid_end == std::string_view::npos)
+        return std::nullopt;
+
+    unsigned long process_id{};
+    const auto parsed = std::from_chars(
+        identity.data() + prefix_end + 1U, identity.data() + pid_end, process_id);
+    if (parsed.ec != std::errc{} || parsed.ptr != identity.data() + pid_end
+        || process_id == 0UL)
+        return std::nullopt;
+    return process_id;
+}
+
+[[nodiscard]] bool wait_for_worker_termination(
+    const bakuon::process::RecoveryWorkerRecord& worker,
+    std::chrono::milliseconds timeout)
+{
+    const auto process_id = process_id_from_identity(worker.process_identity);
+    if (!process_id)
+        return false;
+
+    const auto deadline = std::chrono::steady_clock::now() + timeout;
+    while (std::chrono::steady_clock::now() < deadline) {
+        std::string current_identity;
+        const auto identity_status =
+            bakuon::platform::Process::identity_for_pid(*process_id, current_identity);
+        const bool old_incarnation_absent =
+            identity_status ? current_identity != worker.process_identity
+                            : identity_status.code == bakuon::core::ErrorCode::NotFound;
+
+        bool token_held{};
+        const auto token_status = bakuon::platform::ProcessLivenessToken::probe(
+            worker.liveness_token_name, token_held);
+        if (old_incarnation_absent && token_status && !token_held)
+            return true;
+        std::this_thread::sleep_for(10ms);
+    }
+    return false;
 }
 
 [[nodiscard]] std::filesystem::path manifest_path()
@@ -262,20 +309,10 @@ int main(int argc, char** argv)
     if (!require(static_cast<bool>(status), "hard-terminated Supervisor was not reaped"))
         return EXIT_FAILURE;
 
-    bool old_worker_token_held{};
-    status = bakuon::platform::ProcessLivenessToken::probe(
-        stale_manifest->workers.front().liveness_token_name, old_worker_token_held);
-    if (!require(static_cast<bool>(status), "failed to probe old Worker liveness token"))
+    if (!require(wait_for_worker_termination(
+                     stale_manifest->workers.front(), std::chrono::seconds{5}),
+                 "old Worker process identity and liveness token were not released promptly after Supervisor death"))
         return EXIT_FAILURE;
-#if defined(_WIN32)
-    if (!require(!old_worker_token_held,
-                 "Windows Job Object did not release the old Worker liveness token"))
-        return EXIT_FAILURE;
-#else
-    if (!require(old_worker_token_held,
-                 "POSIX Worker exited before replacement recovery exercised its reconnect window"))
-        return EXIT_FAILURE;
-#endif
 
     const auto pool_size = bakuon::memory::FixedBufferPool::required_size(2U, 64U, 64U);
     const auto queue_size = bakuon::memory::MpscEventQueue::required_size(4U);
