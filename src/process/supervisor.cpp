@@ -2929,18 +2929,18 @@ core::Status Supervisor::stop()
 
     for (const auto& session : snapshot.second) {
         if (!session->process.valid()) {
-            if (!session->liveness_token_name.empty()) {
-                const auto token_status =
-                    platform::ProcessLivenessToken::remove(session->liveness_token_name);
-                if (!token_status && first_error)
-                    first_error = token_status;
-                else if (token_status)
-                    session->liveness_token_name.clear();
-            }
-            if (session->process_reaped && first_error) {
+            if (first_error) {
                 const auto manifest_status = remove_worker_record(state_, session->info.id);
                 if (!manifest_status)
                     first_error = manifest_status;
+            }
+            if (first_error && !session->liveness_token_name.empty()) {
+                const auto token_status =
+                    platform::ProcessLivenessToken::remove(session->liveness_token_name);
+                if (!token_status)
+                    first_error = token_status;
+                else
+                    session->liveness_token_name.clear();
             }
             continue;
         }
@@ -2973,18 +2973,18 @@ core::Status Supervisor::stop()
                 recover_process_resources(state_, dead_process_instance_id);
             }
             session->process = platform::Process{};
-            if (!session->liveness_token_name.empty()) {
-                const auto token_status =
-                    platform::ProcessLivenessToken::remove(session->liveness_token_name);
-                if (!token_status && first_error)
-                    first_error = token_status;
-                else if (token_status)
-                    session->liveness_token_name.clear();
-            }
             if (first_error) {
                 const auto manifest_status = remove_worker_record(state_, session->info.id);
                 if (!manifest_status)
                     first_error = manifest_status;
+            }
+            if (first_error && !session->liveness_token_name.empty()) {
+                const auto token_status =
+                    platform::ProcessLivenessToken::remove(session->liveness_token_name);
+                if (!token_status)
+                    first_error = token_status;
+                else
+                    session->liveness_token_name.clear();
             }
         } else if (first_error) {
             first_error = std::move(wait_status);
