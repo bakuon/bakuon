@@ -68,11 +68,17 @@ int main(int argc, char** argv)
         return fail("initial Worker did not become Ready");
     }
 
-    if (!std::filesystem::exists(manifest_path, filesystem_error) || filesystem_error
-        || std::filesystem::rename(manifest_path, backup_path, filesystem_error), filesystem_error) {
+    const auto manifest_exists = std::filesystem::exists(manifest_path, filesystem_error);
+    if (filesystem_error || !manifest_exists) {
+        (void)supervisor.stop();
+        return fail("active recovery manifest does not exist");
+    }
+    std::filesystem::rename(manifest_path, backup_path, filesystem_error);
+    if (filesystem_error) {
         (void)supervisor.stop();
         return fail("could not preserve the active recovery manifest");
     }
+    filesystem_error.clear();
     std::filesystem::create_directory(manifest_path, filesystem_error);
     if (filesystem_error) {
         std::filesystem::rename(backup_path, manifest_path, filesystem_error);
