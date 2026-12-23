@@ -3,8 +3,11 @@
 #include <bakuon/platform/platform.hpp>
 #include <bakuon/platform/process.hpp>
 #include <bakuon/platform/process_liveness_token.hpp>
+#include <bakuon/platform/native_handle.hpp>
+#include <bakuon/platform/native_handle_registry.hpp>
 #include <bakuon/process/recovery_manifest.hpp>
 #include <bakuon/process/supervisor.hpp>
+#include <bakuon/resource/resource_registry.hpp>
 
 #include <chrono>
 #include <cstdint>
@@ -15,6 +18,13 @@
 #include <string>
 #include <string_view>
 #include <thread>
+
+#if defined(_WIN32)
+#    define NOMINMAX
+#    include <windows.h>
+#else
+#    include <unistd.h>
+#endif
 
 namespace {
 
@@ -43,9 +53,11 @@ int run_supervisor_child(
     const auto pool_offset =
         static_cast<std::uint64_t>(sizeof(bakuon::memory::SegmentHeader));
     const auto pool_size = bakuon::memory::FixedBufferPool::required_size(2U, 64U, 64U);
-    if (!pool_size)
+    const auto queue_size = bakuon::memory::MpscEventQueue::required_size(4U);
+    if (!pool_size || !queue_size)
         return EXIT_FAILURE;
-    const auto segment_size = static_cast<std::size_t>(pool_offset + *pool_size);
+    const auto queue_offset = pool_offset + *pool_size;
+    const auto segment_size = static_cast<std::size_t>(queue_offset + *queue_size);
 
     bakuon::memory::SegmentError segment_error{};
     auto segment = bakuon::memory::SharedMemorySegment::create(
@@ -56,20 +68,93 @@ int run_supervisor_child(
     bakuon::memory::MemoryError pool_error{};
     auto pool = bakuon::memory::FixedBufferPool::create(
         segment, pool_offset, 2U, 64U, 64U, pool_error);
-    if (!pool
+    auto queue = bakuon::memory::MpscEventQueue::create(
+        segment, queue_offset, 4U, pool_error);
+    if (!pool || !queue
         || !supervisor.register_buffer_pool_session(
-            "hard-crash-pool", segment_name, segment_size, pool_offset)) {
+            "hard-crash-pool", segment_name, segment_size, pool_offset)
+        || !supervisor.register_mpsc_event_queue_session(
+            "hard-crash-mpsc", segment_name, segment_size, queue_offset)) {
         return EXIT_FAILURE;
     }
 
     const auto workers = supervisor.workers();
-    if (workers.size() != 1U || !workers.front().ready)
+    if (workers.size() != 1U || !workers.front().ready
+        || !supervisor.attach_buffer_pool_session(
+            "hard-crash-pool", workers.front().process_instance_id)
+        || !supervisor.attach_mpsc_event_queue_session(
+            "hard-crash-mpsc", workers.front().process_instance_id)) {
+        return EXIT_FAILURE;
+    }
+
+#if defined(_WIN32)
+    HANDLE read_value{};
+    HANDLE write_value{};
+    if (CreatePipe(&read_value, &write_value, nullptr, 0) == FALSE)
+        return EXIT_FAILURE;
+    bakuon::platform::NativeHandle read_handle{
+        reinterpret_cast<std::intptr_t>(read_value)};
+    bakuon::platform::NativeHandle source{
+        reinterpret_cast<std::intptr_t>(write_value)};
+#else
+    int descriptors[2]{};
+    if (::pipe(descriptors) != 0)
+        return EXIT_FAILURE;
+    bakuon::platform::NativeHandle read_handle{descriptors[0]};
+    bakuon::platform::NativeHandle source{descriptors[1]};
+#endif
+    if (!read_handle.valid() || !source.valid())
+        return EXIT_FAILURE;
+
+    constexpr std::string_view owner_id{"hard-crash-owner"};
+    constexpr std::string_view exporter_id{"hard-crash-exporter"};
+    auto& resources = supervisor.resource_registry();
+    bakuon::resource::ResourceError resource_error{};
+    const auto resource_id = resources.create(
+        {bakuon::resource::ResourceKind::CpuBuffer, 1U, 0U, 64U,
+         std::string{owner_id}, "hard-crash-native-handle"},
+        resource_error);
+    if (!resource_id
+        || !resources.publish(*resource_id, owner_id, resource_error)
+        || !resources.grant(
+            *resource_id, owner_id, exporter_id,
+            bakuon::resource::Permission::Read | bakuon::resource::Permission::Export,
+            resource_error)) {
+        return EXIT_FAILURE;
+    }
+    auto export_lease = resources.acquire(
+        *resource_id, exporter_id, bakuon::resource::Permission::Export, resource_error);
+    if (!export_lease)
+        return EXIT_FAILURE;
+
+    bakuon::platform::NativeHandleTransferIdentity transfer_identity;
+    status = supervisor.send_native_handle(
+        workers.front().id, *export_lease, source, 1U, 1U, transfer_identity,
+        std::chrono::seconds{5});
+    if (!status || transfer_identity.transfer_id == 0U)
+        return EXIT_FAILURE;
+
+    const auto transfer_deadline = std::chrono::steady_clock::now()
+        + std::chrono::seconds{6};
+    std::optional<bakuon::supervisor::NativeHandleTransferSnapshot> transfer;
+    while (std::chrono::steady_clock::now() < transfer_deadline) {
+        transfer = supervisor.native_handle_transfers().inspect(transfer_identity);
+        if (transfer
+            && transfer->state == bakuon::supervisor::NativeHandleTransferState::Active)
+            break;
+        std::this_thread::sleep_for(std::chrono::milliseconds{10});
+    }
+    if (!transfer
+        || transfer->state != bakuon::supervisor::NativeHandleTransferState::Active)
         return EXIT_FAILURE;
 
     std::ofstream ready_file(ready_path, std::ios::binary | std::ios::trunc);
     if (!ready_file)
         return EXIT_FAILURE;
-    ready_file << "ready";
+    ready_file << transfer_identity.resource_id << '\n'
+               << transfer_identity.generation << '\n'
+               << transfer_identity.process_instance_id << '\n'
+               << transfer_identity.transfer_id << '\n';
     ready_file.flush();
     if (!ready_file)
         return EXIT_FAILURE;
@@ -78,7 +163,6 @@ int run_supervisor_child(
     std::this_thread::sleep_for(std::chrono::seconds{60});
     return EXIT_SUCCESS;
 }
-
 } // namespace
 
 int main(int argc, char** argv)
@@ -147,6 +231,24 @@ int main(int argc, char** argv)
     const auto old_runtime_id = stale_manifest->runtime_instance_id;
     const auto old_process_instance_id =
         stale_manifest->workers.front().process_instance_id;
+    std::uint64_t old_resource_id{};
+    std::uint64_t old_resource_generation{};
+    std::uint64_t old_transfer_id{};
+    std::string old_transfer_process_id;
+    std::ifstream ready_file(ready_path, std::ios::binary);
+    ready_file >> old_resource_id >> old_resource_generation
+               >> old_transfer_process_id >> old_transfer_id;
+    if (!require(static_cast<bool>(ready_file) && old_resource_id != 0U
+                     && old_resource_generation != 0U && old_transfer_id != 0U
+                     && old_transfer_process_id == old_process_instance_id,
+                 "Supervisor fixture did not activate and publish its Native Handle transfer")) {
+        static_cast<void>(crashed_supervisor.terminate());
+        int exit_code{};
+        static_cast<void>(crashed_supervisor.wait(5000, exit_code));
+        return EXIT_FAILURE;
+    }
+    const bakuon::platform::NativeHandleTransferIdentity old_transfer_identity{
+        old_resource_id, old_resource_generation, old_transfer_process_id, old_transfer_id};
     status = crashed_supervisor.terminate();
     if (!require(static_cast<bool>(status), "failed to hard-terminate Supervisor fixture"))
         return EXIT_FAILURE;
@@ -172,10 +274,14 @@ int main(int argc, char** argv)
 #endif
 
     const auto pool_size = bakuon::memory::FixedBufferPool::required_size(2U, 64U, 64U);
-    if (!require(pool_size.has_value(), "failed to calculate Buffer Pool fixture size"))
+    const auto queue_size = bakuon::memory::MpscEventQueue::required_size(4U);
+    if (!require(pool_size.has_value() && queue_size.has_value(),
+                 "failed to calculate data-plane fixture size"))
         return EXIT_FAILURE;
-    const auto segment_size = static_cast<std::size_t>(
-        sizeof(bakuon::memory::SegmentHeader) + *pool_size);
+    const auto pool_offset =
+        static_cast<std::uint64_t>(sizeof(bakuon::memory::SegmentHeader));
+    const auto queue_offset = pool_offset + *pool_size;
+    const auto segment_size = static_cast<std::size_t>(queue_offset + *queue_size);
     bakuon::memory::SegmentError segment_error{};
     auto stale_segment = bakuon::memory::SharedMemorySegment::open(
         segment_name, segment_size, segment_error);
@@ -207,7 +313,10 @@ int main(int argc, char** argv)
         && recovered_manifest->workers.size() == 1U
         && recovered_manifest->workers.front().process_instance_id
             == replacement_workers.front().process_instance_id
-        && recovered_manifest->shared_memory_names.empty();
+        && recovered_manifest->shared_memory_names.empty()
+        && replacement.native_handle_transfers().transfer_count() == 0U
+        && !replacement.native_handle_transfers().inspect(old_transfer_identity)
+        && !replacement.resource_registry().inspect(old_resource_id).has_value();
     if (!require(fresh_runtime,
                  "replacement Supervisor reused stale Runtime or Worker identity")) {
         static_cast<void>(replacement.stop());
