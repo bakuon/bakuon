@@ -6,6 +6,8 @@
 #include <bakuon/platform/process_liveness_token.hpp>
 
 #include <charconv>
+#include <csignal>
+#include <cstdlib>
 #include <chrono>
 #include <cstdint>
 #include <iostream>
@@ -14,6 +16,13 @@
 #include <system_error>
 #include <thread>
 #include <utility>
+
+#if defined(__linux__)
+#    include <sys/prctl.h>
+#    include <unistd.h>
+#elif defined(__APPLE__)
+#    include <unistd.h>
+#endif
 
 namespace {
 
@@ -110,6 +119,30 @@ constexpr auto kReconnectRetryDelay = 50ms;
         bakuon::core::ErrorCode::Timeout, "Worker reconnect window expired");
 }
 
+[[nodiscard]] bool install_parent_death_watchdog() noexcept
+{
+#if defined(__linux__)
+    const auto parent_process_id = ::getppid();
+    if (::prctl(PR_SET_PDEATHSIG, SIGKILL) != 0)
+        return false;
+    return ::getppid() == parent_process_id;
+#elif defined(__APPLE__)
+    const auto parent_process_id = ::getppid();
+    try {
+        std::thread([parent_process_id] {
+            while (::getppid() == parent_process_id)
+                std::this_thread::sleep_for(100ms);
+            std::_Exit(EXIT_FAILURE);
+        }).detach();
+    } catch (const std::system_error&) {
+        return false;
+    }
+    return ::getppid() == parent_process_id;
+#else
+    return true;
+#endif
+}
+
 } // namespace
 
 int main(int argc, char** argv)
@@ -148,6 +181,13 @@ int main(int argc, char** argv)
     if (endpoint.empty() || handle_endpoint.empty() || runtime_id.empty()
         || worker_id.empty() || generation == 0 || liveness_token_handle < 0)
         return 2;
+
+#if !defined(_WIN32)
+    if (!install_parent_death_watchdog()) {
+        std::cerr << "failed to install parent-death watchdog\\n";
+        return 16;
+    }
+#endif
 
     bakuon::platform::ProcessLivenessToken liveness_token;
     auto status = bakuon::platform::ProcessLivenessToken::adopt(
