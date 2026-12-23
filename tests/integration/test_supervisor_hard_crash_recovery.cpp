@@ -326,7 +326,8 @@ int main(int argc, char** argv)
         && recovered_manifest->shared_memory_names.empty()
         && replacement.native_handle_transfers().transfer_count() == 0U
         && !replacement.native_handle_transfers().inspect(old_transfer_identity)
-        && !replacement.resource_registry().inspect(old_resource_id).has_value();
+        && !replacement.resource_registry().inspect(
+            bakuon::resource::ResourceId{old_resource_id, old_resource_generation}).has_value();
     if (!require(fresh_runtime,
                  "replacement Supervisor reused stale Runtime or Worker identity")) {
         static_cast<void>(replacement.stop());
