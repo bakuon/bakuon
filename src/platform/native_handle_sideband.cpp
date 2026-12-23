@@ -1,11 +1,9 @@
 #include <bakuon/platform/native_handle_sideband.hpp>
 
 #include <algorithm>
-#include <atomic>
 #include <climits>
 #include <cstdint>
 #include <string>
-#include <thread>
 #include <utility>
 
 #if defined(_WIN32)
@@ -84,7 +82,7 @@ std::optional<NativeHandleSidebandListener> NativeHandleSidebandListener::listen
         return std::nullopt;
     }
     impl->pending = CreateNamedPipeA(
-        impl->endpoint.c_str(), PIPE_ACCESS_DUPLEX,
+        impl->endpoint.c_str(), PIPE_ACCESS_DUPLEX | FILE_FLAG_OVERLAPPED,
         PIPE_TYPE_BYTE | PIPE_READMODE_BYTE | PIPE_WAIT | PIPE_REJECT_REMOTE_CLIENTS,
         1, 4096, 4096, 0, nullptr);
     if (impl->pending == INVALID_HANDLE_VALUE) {
@@ -133,34 +131,62 @@ std::optional<NativeHandle> NativeHandleSidebandListener::accept(
         return std::nullopt;
     }
 #if defined(_WIN32)
-    const auto pending = impl_->pending;
-    std::atomic<DWORD> connect_error{ERROR_SUCCESS};
-    std::thread accept_thread{[pending, &connect_error] {
-        if (!ConnectNamedPipe(pending, nullptr)) {
-            const auto result = GetLastError();
-            if (result != ERROR_PIPE_CONNECTED)
-                connect_error.store(result);
-        }
-    }};
-    const auto bounded_timeout = std::min<std::int64_t>(
-        timeout.count(), static_cast<std::int64_t>(MAXDWORD - 1U));
-    const auto wait_result = WaitForSingleObject(
-        accept_thread.native_handle(), static_cast<DWORD>(bounded_timeout));
-    if (wait_result == WAIT_TIMEOUT || wait_result == WAIT_FAILED) {
-        static_cast<void>(CancelSynchronousIo(accept_thread.native_handle()));
-        accept_thread.join();
-        impl_->accepted = true;
-        error = wait_result == WAIT_TIMEOUT
-            ? NativeHandleSidebandError::Timeout
-            : NativeHandleSidebandError::AcceptFailed;
-        return std::nullopt;
-    }
-    accept_thread.join();
-    if (connect_error.load() != ERROR_SUCCESS) {
+    NativeHandle completion_event{
+        reinterpret_cast<std::intptr_t>(CreateEventA(nullptr, TRUE, FALSE, nullptr))};
+    if (!completion_event.valid()) {
         impl_->accepted = true;
         error = NativeHandleSidebandError::AcceptFailed;
         return std::nullopt;
     }
+
+    OVERLAPPED operation{};
+    operation.hEvent = reinterpret_cast<HANDLE>(completion_event.get());
+    const auto connected = ConnectNamedPipe(impl_->pending, &operation);
+    const auto connect_error = connected ? ERROR_SUCCESS : GetLastError();
+    if (!connected && connect_error != ERROR_IO_PENDING
+        && connect_error != ERROR_PIPE_CONNECTED) {
+        impl_->accepted = true;
+        error = NativeHandleSidebandError::AcceptFailed;
+        return std::nullopt;
+    }
+
+    if (!connected && connect_error == ERROR_IO_PENDING) {
+        const auto bounded_timeout = std::min<std::int64_t>(
+            timeout.count(), static_cast<std::int64_t>(MAXDWORD - 1U));
+        const auto wait_result = WaitForSingleObject(
+            operation.hEvent, static_cast<DWORD>(bounded_timeout));
+        if (wait_result == WAIT_TIMEOUT || wait_result == WAIT_FAILED) {
+            static_cast<void>(CancelIoEx(impl_->pending, &operation));
+            static_cast<void>(WaitForSingleObject(operation.hEvent, INFINITE));
+            DWORD transferred{};
+            const auto completed = GetOverlappedResult(
+                impl_->pending, &operation, &transferred, FALSE);
+            impl_->accepted = true;
+            if (completed != FALSE)
+                return NativeHandle{reinterpret_cast<std::intptr_t>(
+                    std::exchange(impl_->pending, INVALID_HANDLE_VALUE))};
+            error = wait_result == WAIT_TIMEOUT
+                ? NativeHandleSidebandError::Timeout
+                : NativeHandleSidebandError::AcceptFailed;
+            return std::nullopt;
+        }
+        if (wait_result != WAIT_OBJECT_0) {
+            static_cast<void>(CancelIoEx(impl_->pending, &operation));
+            static_cast<void>(WaitForSingleObject(operation.hEvent, INFINITE));
+            impl_->accepted = true;
+            error = NativeHandleSidebandError::AcceptFailed;
+            return std::nullopt;
+        }
+
+        DWORD transferred{};
+        if (GetOverlappedResult(impl_->pending, &operation, &transferred, FALSE)
+            == FALSE) {
+            impl_->accepted = true;
+            error = NativeHandleSidebandError::AcceptFailed;
+            return std::nullopt;
+        }
+    }
+
     const auto accepted = std::exchange(impl_->pending, INVALID_HANDLE_VALUE);
     impl_->accepted = true;
     return NativeHandle{reinterpret_cast<std::intptr_t>(accepted)};
