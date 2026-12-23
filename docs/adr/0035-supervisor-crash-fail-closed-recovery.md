@@ -122,3 +122,11 @@ A replacement Supervisor is then started through the normal public lifecycle. Th
 - The affected Worker transitions to Failed and automatic restart is suppressed when manifest removal or token cleanup fails.
 - Normal Supervisor stop follows the same ordering: persist Worker-record removal first, then remove its liveness token. A failed manifest commit leaves the token intact so later recovery remains provable.
 - Integration fault injection replaces the manifest path with a directory while a Worker is running, terminates that Worker, and verifies that the old durable identity remains, no replacement launches, and the Worker is reported Failed. After restoring the manifest path, normal stop must clean the record.
+
+## Expanded Hard-Crash Resource Coverage
+
+The hard-crash integration fixture now registers a Buffer Pool and an MPSC Event Queue in one shared-memory segment, attaches both sessions to the authenticated Worker, and verifies that the manifest contains the deduplicated segment name. Before recovery, POSIX validation confirms that the old queue remains openable; recovery then removes the complete manifest-listed segment. Windows validation continues to follow kernel mapping lifetime after the last handle closes.
+
+The same fixture creates an OS pipe handle and transfers one endpoint to the Worker through the normal sideband and registration-acknowledgement path. It publishes its ready marker only after the exact transfer reaches Active. After hard termination and replacement startup, the new Supervisor must have an empty NativeHandleTransferRegistry and must not contain the old Resource ID in its ResourceRegistry. This is intentional: Supervisor crash recovery does not reconstruct old capabilities or transfer records. The old Worker must first be proven exited, after which the OS reclaims its process-local native handle table.
+
+This test expands the end-to-end coverage; it does not simulate power loss, filesystem/device failure, or restoration of an old transfer. Four-platform CI is required before treating the slice as validated.
