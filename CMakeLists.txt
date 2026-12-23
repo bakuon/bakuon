@@ -164,7 +164,7 @@ if(BAKUON_BUILD_TESTS)
                    tests/integration/test_supervisor_hard_crash_recovery.cpp)
     target_link_libraries(
         bakuon-supervisor-hard-crash-recovery-integration
-        PRIVATE bakuon::supervisor bakuon::memory bakuon::platform bakuon::warnings
+        PRIVATE bakuon::supervisor bakuon::memory bakuon::platform bakuon::resource bakuon::warnings
     )
     add_dependencies(bakuon-supervisor-hard-crash-recovery-integration bakuon_worker)
     add_test(
