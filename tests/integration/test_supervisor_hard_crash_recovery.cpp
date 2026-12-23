@@ -9,8 +9,8 @@
 #include <bakuon/process/supervisor.hpp>
 #include <bakuon/resource/resource_registry.hpp>
 
-#include <chrono>
 #include <charconv>
+#include <chrono>
 #include <cstdint>
 #include <cstdlib>
 #include <filesystem>
@@ -19,6 +19,7 @@
 #include <optional>
 #include <string>
 #include <string_view>
+#include <system_error>
 #include <thread>
 
 #if defined(_WIN32)
