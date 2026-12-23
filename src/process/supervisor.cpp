@@ -486,6 +486,22 @@ template <typename State>
     return status;
 }
 
+[[nodiscard]] core::Status verify_liveness_token_released(std::string_view token_name)
+{
+    if (token_name.empty())
+        return core::Status::ok();
+
+    bool held{};
+    const auto status = platform::ProcessLivenessToken::probe(token_name, held);
+    if (!status)
+        return status;
+    if (held)
+        return core::Status::error(
+            core::ErrorCode::AlreadyExists,
+            "Worker liveness token is still held by a surviving process");
+    return core::Status::ok();
+}
+
 template <typename State>
 [[nodiscard]] core::Status record_shared_memory_name(
     const std::shared_ptr<State>& state, std::string_view name)
@@ -1002,6 +1018,11 @@ void Supervisor::reconnect_monitor(
                     "Worker restart was blocked by a durable recovery-state failure");
             });
         };
+
+        const auto token_status =
+            verify_liveness_token_released(session->liveness_token_name);
+        if (!token_status)
+            return fail_closed();
 
         const auto manifest_status = remove_worker_record(state, session->info.id);
         if (!manifest_status)
@@ -2929,6 +2950,8 @@ core::Status Supervisor::stop()
 
     for (const auto& session : snapshot.second) {
         if (!session->process.valid()) {
+            if (first_error)
+                first_error = verify_liveness_token_released(session->liveness_token_name);
             if (first_error) {
                 const auto manifest_status = remove_worker_record(state_, session->info.id);
                 if (!manifest_status)
@@ -2973,6 +2996,8 @@ core::Status Supervisor::stop()
                 recover_process_resources(state_, dead_process_instance_id);
             }
             session->process = platform::Process{};
+            if (first_error)
+                first_error = verify_liveness_token_released(session->liveness_token_name);
             if (first_error) {
                 const auto manifest_status = remove_worker_record(state_, session->info.id);
                 if (!manifest_status)
