@@ -23,7 +23,7 @@ using namespace std::chrono_literals;
 
 int fail(std::string_view message)
 {
-    std::cerr << "FAIL: " << message << '\\n';
+    std::cerr << "FAIL: " << message << '\n';
     return EXIT_FAILURE;
 }
 
