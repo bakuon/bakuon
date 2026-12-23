@@ -15,6 +15,7 @@
 #include <filesystem>
 #include <fstream>
 #include <iostream>
+#include <optional>
 #include <string>
 #include <string_view>
 #include <thread>
@@ -292,6 +293,12 @@ int main(int argc, char** argv)
 #else
     if (!require(static_cast<bool>(stale_segment),
                  "POSIX shared-memory fixture disappeared before replacement recovery"))
+        return EXIT_FAILURE;
+    bakuon::memory::MemoryError queue_error{};
+    const auto stale_queue = bakuon::memory::MpscEventQueue::open(
+        stale_segment, queue_offset, queue_error);
+    if (!require(static_cast<bool>(stale_queue) && !stale_queue.is_quarantined(),
+                 "registered MPSC queue was unavailable before replacement recovery"))
         return EXIT_FAILURE;
 #endif
 
