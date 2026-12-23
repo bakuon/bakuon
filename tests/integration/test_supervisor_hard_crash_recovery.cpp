@@ -250,6 +250,7 @@ int main(int argc, char** argv)
     }
     const bakuon::platform::NativeHandleTransferIdentity old_transfer_identity{
         old_resource_id, old_resource_generation, old_transfer_process_id, old_transfer_id};
+    ready_file.close();
     status = crashed_supervisor.terminate();
     if (!require(static_cast<bool>(status), "failed to hard-terminate Supervisor fixture"))
         return EXIT_FAILURE;
