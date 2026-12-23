@@ -475,10 +475,15 @@ template <typename State>
     const std::shared_ptr<State>& state, std::string_view worker_id)
 {
     std::lock_guard lock(state->manifest_mutex);
+    auto previous_workers = state->manifest.workers;
     std::erase_if(state->manifest.workers, [worker_id](const auto& record) {
         return record.worker_id == worker_id;
     });
-    return process::RecoveryManifestStore::save(state->manifest_path, state->manifest);
+    const auto status = process::RecoveryManifestStore::save(
+        state->manifest_path, state->manifest);
+    if (!status)
+        state->manifest.workers = std::move(previous_workers);
+    return status;
 }
 
 template <typename State>
@@ -957,10 +962,6 @@ void Supervisor::reconnect_monitor(
 
     const auto schedule_restart = [&state, &executor](
         const std::shared_ptr<WorkerSession>& session, int exit_code) {
-        const auto manifest_status = remove_worker_record(state, session->info.id);
-        if (!manifest_status)
-            return manifest_status;
-
         std::string dead_process_instance_id;
         {
             std::lock_guard lock(state->mutex);
@@ -971,6 +972,51 @@ void Supervisor::reconnect_monitor(
                 dead_process_instance_id));
             Supervisor::recover_process_resources(state, dead_process_instance_id);
         }
+
+        const auto fail_closed = [&state, &executor, &session, exit_code](
+            std::string_view reason) {
+            return invoke_control(executor, [state, session, exit_code, reason] {
+                std::lock_guard lock(state->mutex);
+                const auto worker_it = std::find_if(
+                    state->workers.begin(), state->workers.end(),
+                    [&session](const WorkerInfo& worker) {
+                        return worker.id == session->info.id
+                            && worker.generation == session->info.generation
+                            && worker.process_instance_id == session->info.process_instance_id;
+                    });
+                if (worker_it != state->workers.end()) {
+                    if (worker_it->state != WorkerState::Exited)
+                        (void)transition(*worker_it, WorkerState::Exited);
+                    (void)transition(*worker_it, WorkerState::Failed);
+                    worker_it->last_exit_code = exit_code;
+                }
+                session->process_failure_handled = true;
+                session->reconnect_requested = false;
+                session->restart_scheduled = false;
+                session->termination_requested = false;
+                session->heartbeat_pending = false;
+                session->channel.reset();
+                session->info.state = WorkerState::Failed;
+                session->info.ready = false;
+                session->info.last_exit_code = exit_code;
+                static_cast<void>(reason);
+                return core::Status::error(core::ErrorCode::Io,
+                    "Worker restart was blocked by a durable recovery-state failure");
+            });
+        };
+
+        const auto manifest_status = remove_worker_record(state, session->info.id);
+        if (!manifest_status)
+            return fail_closed("failed to persist Worker recovery record removal");
+
+        if (!session->liveness_token_name.empty()) {
+            const auto token_status =
+                platform::ProcessLivenessToken::remove(session->liveness_token_name);
+            if (!token_status)
+                return fail_closed("failed to remove Worker liveness token");
+            session->liveness_token_name.clear();
+        }
+
         const auto status = invoke_control(executor, [state, session, exit_code] {
             std::lock_guard lock(state->mutex);
             if (!state->running || session->process_failure_handled)
@@ -1108,27 +1154,6 @@ void Supervisor::reconnect_monitor(
                     if (channel)
                         channel->close();
                     session->process = platform::Process{};
-                    if (!session->liveness_token_name.empty()) {
-                        const auto token_status =
-                            platform::ProcessLivenessToken::remove(session->liveness_token_name);
-                        if (!token_status) {
-                            (void)invoke_control(executor, [state, session] {
-                                std::lock_guard lock(state->mutex);
-                                const auto worker_it = std::find_if(
-                                    state->workers.begin(), state->workers.end(),
-                                    [&session](const WorkerInfo& worker) {
-                                        return worker.id == session->info.id
-                                            && worker.generation == session->info.generation;
-                                    });
-                                if (worker_it != state->workers.end())
-                                    (void)transition(*worker_it, WorkerState::Failed);
-                                session->restart_scheduled = false;
-                                session->process_failure_handled = true;
-                            });
-                            continue;
-                        }
-                        session->liveness_token_name.clear();
-                    }
                     {
                         std::lock_guard transfer_lock(session->transfer_mutex);
                         session->sideband_transport.reset();
