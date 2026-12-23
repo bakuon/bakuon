@@ -193,7 +193,7 @@ int main(int argc, char** argv)
     auto status = bakuon::platform::ProcessLivenessToken::adopt(
         liveness_token_handle, liveness_token);
     if (!status) {
-        std::cerr << status.message << '\\n';
+        std::cerr << status.message << '\n';
         return 15;
     }
 
