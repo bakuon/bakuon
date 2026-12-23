@@ -12,7 +12,7 @@ The current ResourceRegistry, NativeHandleTransferRegistry, Worker sessions, Buf
 The platform behavior is not equivalent:
 
 - Windows Worker processes are assigned to a Job Object with JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE. Closing the last Job handle after Supervisor death terminates the job.
-- POSIX Workers are launched into dedicated process groups. They currently reconnect to the old control endpoint for a bounded period after channel loss; the process group survives Supervisor death unless explicitly terminated.
+- POSIX Workers are launched into dedicated process groups. A parent-death watchdog now terminates an orphaned Worker promptly; the reconnect deadline remains a secondary bounded exit path.
 - POSIX named shared-memory objects survive a process crash because the owner destructor does not run and shm_unlink is skipped. Windows named mappings are kernel objects and disappear after the last handle closes.
 
 A replacement Supervisor must not interpret a stale PID, a disconnected IPC channel, a missing ACK, or a corrupt manifest as proof that old processes and handles are gone.
@@ -130,3 +130,11 @@ The hard-crash integration fixture now registers a Buffer Pool and an MPSC Event
 The same fixture creates an OS pipe handle and transfers one endpoint to the Worker through the normal sideband and registration-acknowledgement path. It publishes its ready marker only after the exact transfer reaches Active. After hard termination and replacement startup, the new Supervisor must have an empty NativeHandleTransferRegistry and must not contain the old Resource ID in its ResourceRegistry. This is intentional: Supervisor crash recovery does not reconstruct old capabilities or transfer records. The old Worker must first be proven exited, after which the OS reclaims its process-local native handle table.
 
 This test expands the end-to-end coverage; it does not simulate power loss, filesystem/device failure, or restoration of an old transfer. Four-platform CI is required before treating the slice as validated.
+
+
+## POSIX Parent-Death Watchdog
+
+- Linux Workers install `PR_SET_PDEATHSIG` with an uncatchable termination signal before adopting Runtime resources. The Worker compares `getppid()` before and after installing the setting to close the parent-exit race.
+- macOS Workers start a small detached watchdog that polls the captured parent PID and exits immediately when reparented. Failure to create the watchdog prevents Worker startup.
+- The watchdog is only a prompt termination mechanism. Replacement Supervisor recovery still requires both the recorded process incarnation to be absent and the exact liveness token to exist but be released; IPC disconnect, parent PID change, or watchdog execution is never used as the cleanup authorization.
+- The hard-crash integration test now requires the old Worker incarnation and liveness token to be gone within a bounded five-second window before replacement startup. Windows continues to rely on Job Object kill-on-close and is checked against the same termination proof.
