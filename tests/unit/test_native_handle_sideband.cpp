@@ -30,9 +30,12 @@ int main()
             std::string{"sideband-timeout-"} + make_process_instance_id());
         auto timeout_listener = NativeHandleSidebandListener::listen(timeout_endpoint, error);
         CHECK(timeout_listener.has_value());
+        const auto timeout_started = std::chrono::steady_clock::now();
         const auto timed_out = timeout_listener->accept(error, std::chrono::milliseconds{1});
+        const auto timeout_elapsed = std::chrono::steady_clock::now() - timeout_started;
         CHECK(!timed_out.has_value());
         CHECK(error == NativeHandleSidebandError::Timeout);
+        CHECK(timeout_elapsed < std::chrono::seconds{2});
     }
     auto listener = NativeHandleSidebandListener::listen(endpoint, error);
     CHECK(listener.has_value());
