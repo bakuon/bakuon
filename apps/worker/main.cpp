@@ -184,7 +184,7 @@ int main(int argc, char** argv)
 
 #if !defined(_WIN32)
     if (!install_parent_death_watchdog()) {
-        std::cerr << "failed to install parent-death watchdog" << '\\n';
+        std::cerr << "failed to install parent-death watchdog" << '\n';
         return 16;
     }
 #endif
