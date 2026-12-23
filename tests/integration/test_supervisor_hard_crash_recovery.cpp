@@ -179,9 +179,15 @@ int main(int argc, char** argv)
     bakuon::memory::SegmentError segment_error{};
     auto stale_segment = bakuon::memory::SharedMemorySegment::open(
         segment_name, segment_size, segment_error);
-    if (!require(static_cast<bool>(stale_segment),
-                 "shared-memory fixture disappeared before replacement recovery"))
+#if defined(_WIN32)
+    if (!require(!stale_segment,
+                 "Windows named mapping survived after its final process handle closed"))
         return EXIT_FAILURE;
+#else
+    if (!require(static_cast<bool>(stale_segment),
+                 "POSIX shared-memory fixture disappeared before replacement recovery"))
+        return EXIT_FAILURE;
+#endif
 
     bakuon::supervisor::Supervisor replacement;
     status = replacement.start(argv[1], 1U);
