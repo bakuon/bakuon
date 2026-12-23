@@ -117,7 +117,7 @@ A replacement Supervisor is then started through the normal public lifecycle. Th
 ## Manifest Commit Failure During Worker Exit
 
 - A Worker that has been confirmed exited and reaped may have its process-local resources reclaimed, but a replacement Worker must not launch until removal of the old Worker record is durably committed.
-- The liveness token remains on disk until the manifest record removal succeeds. If persistence fails, the manifest record and token remain available for a later replacement Supervisor to repeat the process-incarnation plus token termination proof.
+- The Supervisor first verifies that the liveness token is present and released. A held or unprobeable token keeps the manifest record intact and blocks replacement. The token remains on disk until the manifest record removal succeeds; if persistence fails, both remain available for a later replacement Supervisor to repeat the process-incarnation plus token termination proof.
 - The in-memory manifest worker list is rolled back when a save fails; it must not diverge from the last durable manifest.
 - The affected Worker transitions to Failed and automatic restart is suppressed when manifest removal or token cleanup fails.
 - Normal Supervisor stop follows the same ordering: persist Worker-record removal first, then remove its liveness token. A failed manifest commit leaves the token intact so later recovery remains provable.
