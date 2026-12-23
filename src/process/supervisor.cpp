@@ -973,9 +973,8 @@ void Supervisor::reconnect_monitor(
             Supervisor::recover_process_resources(state, dead_process_instance_id);
         }
 
-        const auto fail_closed = [&state, &executor, &session, exit_code](
-            std::string_view reason) {
-            return invoke_control(executor, [state, session, exit_code, reason] {
+        const auto fail_closed = [&state, &executor, &session, exit_code] {
+            return invoke_control(executor, [state, session, exit_code] {
                 std::lock_guard lock(state->mutex);
                 const auto worker_it = std::find_if(
                     state->workers.begin(), state->workers.end(),
@@ -999,7 +998,6 @@ void Supervisor::reconnect_monitor(
                 session->info.state = WorkerState::Failed;
                 session->info.ready = false;
                 session->info.last_exit_code = exit_code;
-                static_cast<void>(reason);
                 return core::Status::error(core::ErrorCode::Io,
                     "Worker restart was blocked by a durable recovery-state failure");
             });
@@ -1007,13 +1005,13 @@ void Supervisor::reconnect_monitor(
 
         const auto manifest_status = remove_worker_record(state, session->info.id);
         if (!manifest_status)
-            return fail_closed("failed to persist Worker recovery record removal");
+            return fail_closed();
 
         if (!session->liveness_token_name.empty()) {
             const auto token_status =
                 platform::ProcessLivenessToken::remove(session->liveness_token_name);
             if (!token_status)
-                return fail_closed("failed to remove Worker liveness token");
+                return fail_closed();
             session->liveness_token_name.clear();
         }
 
