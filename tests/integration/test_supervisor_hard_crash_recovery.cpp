@@ -81,7 +81,7 @@ namespace {
             worker.liveness_token_name, token_held);
         if (old_incarnation_absent && token_status && !token_held)
             return true;
-        std::this_thread::sleep_for(10ms);
+        std::this_thread::sleep_for(std::chrono::milliseconds{10});
     }
     return false;
 }
