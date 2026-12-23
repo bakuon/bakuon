@@ -337,6 +337,19 @@ if(BAKUON_BUILD_TESTS)
     )
     set_tests_properties(bakuon.supervisor.resource_recovery.integration PROPERTIES TIMEOUT 20)
 
+    add_executable(bakuon-supervisor-manifest-failure-integration
+                   tests/integration/test_supervisor_manifest_failure.cpp)
+    target_link_libraries(
+        bakuon-supervisor-manifest-failure-integration
+        PRIVATE bakuon::supervisor bakuon::platform bakuon::warnings
+    )
+    add_dependencies(bakuon-supervisor-manifest-failure-integration bakuon_worker)
+    add_test(
+        NAME bakuon.supervisor.manifest_failure.integration
+        COMMAND bakuon-supervisor-manifest-failure-integration $<TARGET_FILE:bakuon_worker>
+    )
+    set_tests_properties(bakuon.supervisor.manifest_failure.integration PROPERTIES TIMEOUT 20)
+
     add_executable(bakuon-resource-crash-recovery-integration
                    tests/integration/test_resource_crash_recovery.cpp)
     target_link_libraries(
