@@ -8,6 +8,7 @@
 #include <charconv>
 #include <chrono>
 #include <cstdlib>
+#include <fstream>
 #include <cstdint>
 #include <iostream>
 #include <string>
@@ -323,8 +324,19 @@ int main(int argc, char** argv)
             return 42;
 #endif
 #if defined(BAKUON_TEST_DELAY_PING_RESPONSE)
-        if (is_ping)
+        if (is_ping) {
+            if (const auto* marker_path = std::getenv(
+                    "BAKUON_TEST_DELAY_PING_RECEIVED_FILE")) {
+                std::ofstream marker(marker_path, std::ios::binary | std::ios::trunc);
+                if (!marker)
+                    return 17;
+                marker << "received\\n";
+                marker.close();
+                if (!marker)
+                    return 17;
+            }
             std::this_thread::sleep_for(std::chrono::milliseconds{500});
+        }
 #endif
 #if defined(BAKUON_TEST_DISCONNECT_ON_FIRST_PING)
         if (is_ping && !disconnected_once) {
