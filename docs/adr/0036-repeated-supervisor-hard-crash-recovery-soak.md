@@ -20,6 +20,7 @@ The hard-crash fixture already creates a real Worker, registers a Buffer Pool an
 - Verify that the replacement does not restore the old Resource ID/Generation or Native Handle transfer, and that the old manifest-listed shared-memory object is no longer accessible after recovery.
 - Track all crashed and replacement Runtime/Worker identities during the test and reject reuse across cycles.
 - Keep every operation bounded; raise the CTest timeout to accommodate three full cycles. The test must not use fixed sleeps as proof of transfer completion or process termination.
+- The related delayed-Ping Worker replacement regression uses a test-only receipt marker emitted after the Worker validates the Ping and before its artificial response delay; the parent terminates the old incarnation only after observing this marker. This marker is test synchronization, not a Runtime protocol or production readiness signal.
 
 ## Validation
 
