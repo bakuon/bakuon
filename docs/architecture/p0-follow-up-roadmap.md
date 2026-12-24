@@ -360,3 +360,6 @@ P0.6a 的设计边界记录于 [ADR 0012](../adr/0012-shared-memory-segment-abi.
 
 
 **当前实现切片（POSIX Worker Parent-Death Watchdog）：** Linux Worker 在启动阶段安装 `PR_SET_PDEATHSIG`，并通过安装前后两次 parent PID 检查关闭竞态；macOS Worker 使用有界轮询 parent PID 的 watchdog，在 Supervisor 退出并发生 reparent 后立即退出。该机制只缩短旧 Worker 的残留窗口，不替代 Recovery Manifest 中的 OS process-incarnation 与 liveness token 联合终止证明。hard-crash 集成测试现要求旧 Worker 身份消失且 token 已释放后，才允许启动替代 Supervisor。Linux/macOS 四平台 CI 仍需验证，本地构建/测试未运行。
+
+
+**当前实现切片（Recovery Manifest 损坏时的 fail-closed 集成验证）：** 新增真实 Supervisor 启动集成测试：备份既有默认 Manifest，写入无效 Manifest 字节，创建独立共享内存哨兵对象，再通过正常 Supervisor::start() 尝试启动。测试要求启动失败、Worker 集合为空、损坏 Manifest 未被静默覆盖，并且哨兵共享内存仍可重新打开，以证明未验证的 Manifest 不能授权资源清理。测试不增加生产故障注入接口，使用平台 SharedMemory RAII，并恢复测试前 Manifest。设计记录于 ADR 0037；当前分支等待四平台 CI，本地构建/测试未运行。
