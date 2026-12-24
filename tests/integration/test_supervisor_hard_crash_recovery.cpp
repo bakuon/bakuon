@@ -9,6 +9,7 @@
 #include <bakuon/process/supervisor.hpp>
 #include <bakuon/resource/resource_registry.hpp>
 
+#include <algorithm>
 #include <charconv>
 #include <chrono>
 #include <cstdint>
@@ -21,6 +22,7 @@
 #include <string_view>
 #include <system_error>
 #include <thread>
+#include <vector>
 
 #if defined(_WIN32)
 #    ifndef NOMINMAX
@@ -231,6 +233,11 @@ int main(int argc, char** argv)
     if (!require(!filesystem_error, "failed to resolve test executable"))
         return EXIT_FAILURE;
 
+    std::vector<std::string> runtime_ids;
+    std::vector<std::string> worker_ids;
+    constexpr std::size_t recovery_cycles = 3U;
+
+    for (std::size_t cycle = 0U; cycle < recovery_cycles; ++cycle) {
     const auto unique_id = bakuon::platform::make_process_instance_id();
     const auto ready_path = std::filesystem::temp_directory_path()
         / ("bakuon-supervisor-crash-" + unique_id + ".ready");
@@ -383,7 +390,31 @@ int main(int argc, char** argv)
 
     status = replacement.stop();
     std::filesystem::remove(ready_path, filesystem_error);
-    return require(static_cast<bool>(status),
-                   "replacement Supervisor failed to stop cleanly")
-        ? EXIT_SUCCESS : EXIT_FAILURE;
+    if (!require(static_cast<bool>(status),
+                 "replacement Supervisor failed to stop cleanly"))
+        return EXIT_FAILURE;
+
+    if (!require(std::find(runtime_ids.begin(), runtime_ids.end(), old_runtime_id) == runtime_ids.end(),
+                 "crashed Runtime Instance ID was reused across recovery cycles"))
+        return EXIT_FAILURE;
+    runtime_ids.push_back(old_runtime_id);
+    if (!require(std::find(runtime_ids.begin(), runtime_ids.end(), recovered_manifest->runtime_instance_id)
+                     == runtime_ids.end(),
+                 "replacement Runtime Instance ID was reused across recovery cycles"))
+        return EXIT_FAILURE;
+    runtime_ids.push_back(recovered_manifest->runtime_instance_id);
+
+    if (!require(std::find(worker_ids.begin(), worker_ids.end(), old_process_instance_id) == worker_ids.end(),
+                 "crashed Worker Process Instance ID was reused across recovery cycles"))
+        return EXIT_FAILURE;
+    worker_ids.push_back(old_process_instance_id);
+    if (!require(std::find(worker_ids.begin(), worker_ids.end(),
+                                   replacement_workers.front().process_instance_id)
+                     == worker_ids.end(),
+                 "replacement Worker Process Instance ID was reused across recovery cycles"))
+        return EXIT_FAILURE;
+    worker_ids.push_back(replacement_workers.front().process_instance_id);
+    }
+
+    return EXIT_SUCCESS;
 }
