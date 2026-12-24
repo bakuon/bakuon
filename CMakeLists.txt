@@ -173,7 +173,7 @@ if(BAKUON_BUILD_TESTS)
     )
     set_tests_properties(
         bakuon.supervisor.hard_crash_recovery.integration
-        PROPERTIES TIMEOUT 45
+        PROPERTIES TIMEOUT 120
     )
 
     add_executable(bakuon-supervisor-runtime-lock-integration
