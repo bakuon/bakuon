@@ -341,12 +341,37 @@ int main(int argc, char** argv)
     auto add_b = std::async(std::launch::async, [&runtime, &concurrent_spec_b] {
         return runtime.add_worker(concurrent_spec_b);
     });
-    if (add_a.wait_for(std::chrono::seconds{8}) != std::future_status::ready
-        || add_b.wait_for(std::chrono::seconds{8}) != std::future_status::ready
-        || !add_a.get() || !add_b.get()
-        || !runtime.ping("worker-concurrent-a")
-        || !runtime.ping("worker-concurrent-b")) {
-        return fail("concurrent Worker additions corrupted dynamic membership");
+    const auto add_a_ready = add_a.wait_for(std::chrono::seconds{8})
+        == std::future_status::ready;
+    const auto add_b_ready = add_b.wait_for(std::chrono::seconds{8})
+        == std::future_status::ready;
+    if (!add_a_ready || !add_b_ready) {
+        std::cerr << "FAIL: concurrent Worker add timed out (a_ready="
+                  << add_a_ready << ", b_ready=" << add_b_ready << ")\\n";
+        return EXIT_FAILURE;
+    }
+    const auto add_a_status = add_a.get();
+    const auto add_b_status = add_b.get();
+    const auto ping_a_status = runtime.ping("worker-concurrent-a");
+    const auto ping_b_status = runtime.ping("worker-concurrent-b");
+    if (!add_a_status || !add_b_status || !ping_a_status || !ping_b_status) {
+        const auto report = [](std::string_view label, const bakuon::core::Status& value) {
+            std::cerr << label << ": code="
+                      << static_cast<std::uint32_t>(value.code)
+                      << ", message=" << value.message << '\\n';
+        };
+        report("add worker-concurrent-a", add_a_status);
+        report("add worker-concurrent-b", add_b_status);
+        report("ping worker-concurrent-a", ping_a_status);
+        report("ping worker-concurrent-b", ping_b_status);
+        for (const auto& worker : runtime.workers()) {
+            std::cerr << "worker snapshot: id=" << worker.id
+                      << ", state=" << static_cast<unsigned int>(worker.state)
+                      << ", ready=" << worker.ready
+                      << ", generation=" << worker.generation
+                      << ", pid=" << worker.pid << '\\n';
+        }
+        return EXIT_FAILURE;
     }
     auto remove_a = std::async(std::launch::async, [&runtime] {
         return runtime.remove_worker("worker-concurrent-a", std::chrono::seconds{2});
