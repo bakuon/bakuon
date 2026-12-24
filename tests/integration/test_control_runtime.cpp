@@ -8,6 +8,8 @@
 #include <cstdint>
 #include <cstdlib>
 #include <future>
+#include <filesystem>
+#include <fstream>
 #include <iostream>
 #include <memory>
 #include <string>
@@ -127,6 +129,19 @@ bool clear_test_environment(std::string_view name)
 #else
     return ::unsetenv(variable.c_str()) == 0;
 #endif
+}
+
+bool wait_until_file_exists(const std::filesystem::path& path,
+                            std::chrono::milliseconds timeout)
+{
+    const auto deadline = std::chrono::steady_clock::now() + timeout;
+    while (std::chrono::steady_clock::now() < deadline) {
+        std::ifstream marker(path, std::ios::binary);
+        if (marker.good())
+            return true;
+        std::this_thread::sleep_for(std::chrono::milliseconds{5});
+    }
+    return false;
 }
 
 bool wait_until_worker_ready(bakuon::supervisor::Supervisor& runtime,
@@ -640,23 +655,59 @@ int main(int argc, char** argv)
         return fail("replacement launch failure did not converge safely to Failed");
     }
 
+    const auto delayed_marker_path = std::filesystem::temp_directory_path()
+        / ("bakuon-delayed-ping-received-"
+           + std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()));
+    std::error_code delayed_marker_error;
+    std::filesystem::remove(delayed_marker_path, delayed_marker_error);
+    if (!set_test_environment("BAKUON_TEST_DELAY_PING_RECEIVED_FILE",
+                              delayed_marker_path.string()))
+        return fail("could not configure delayed-Ping receipt marker");
+
     bakuon::supervisor::Supervisor delayed_runtime;
     status = delayed_runtime.start(argv[7], 1U);
-    if (!status)
+    if (!status) {
+        (void)clear_test_environment("BAKUON_TEST_DELAY_PING_RECEIVED_FILE");
         return fail("supervisor failed to launch delayed-response fault worker");
+    }
     const auto delayed_incarnation = delayed_runtime.workers().front();
     auto delayed_ping = std::async(std::launch::async, [&delayed_runtime] {
         return delayed_runtime.ping(0U);
     });
-    std::this_thread::sleep_for(std::chrono::milliseconds{50});
-    if (!terminate_worker(delayed_incarnation.pid)
-        || !wait_until_worker_replaced(delayed_runtime, delayed_incarnation, true)) {
+    if (!wait_until_file_exists(delayed_marker_path, std::chrono::seconds{3})) {
         (void)delayed_runtime.stop();
-        return fail("delayed in-flight request did not survive Worker replacement safely");
+        (void)clear_test_environment("BAKUON_TEST_DELAY_PING_RECEIVED_FILE");
+        std::filesystem::remove(delayed_marker_path, delayed_marker_error);
+        return fail("delayed Worker did not acknowledge receipt of the in-flight Ping");
+    }
+
+    const bool old_worker_terminated = terminate_worker(delayed_incarnation.pid);
+    if (!old_worker_terminated) {
+        (void)delayed_runtime.stop();
+        (void)clear_test_environment("BAKUON_TEST_DELAY_PING_RECEIVED_FILE");
+        std::filesystem::remove(delayed_marker_path, delayed_marker_error);
+        return fail("could not terminate old Worker after delayed Ping receipt");
+    }
+    const bool replacement_ready =
+        wait_until_worker_replaced(delayed_runtime, delayed_incarnation, false);
+    if (!replacement_ready) {
+        (void)delayed_runtime.stop();
+        (void)clear_test_environment("BAKUON_TEST_DELAY_PING_RECEIVED_FILE");
+        std::filesystem::remove(delayed_marker_path, delayed_marker_error);
+        return fail("replacement Worker did not reach Ready after old Worker termination");
+    }
+    const auto replacement_ping_status = delayed_runtime.ping(0U);
+    if (!replacement_ping_status) {
+        (void)delayed_runtime.stop();
+        (void)clear_test_environment("BAKUON_TEST_DELAY_PING_RECEIVED_FILE");
+        std::filesystem::remove(delayed_marker_path, delayed_marker_error);
+        return fail("replacement Worker did not answer Ping after reaching Ready");
     }
     if (delayed_ping.wait_for(std::chrono::seconds{3}) != std::future_status::ready
         || delayed_ping.get()) {
         (void)delayed_runtime.stop();
+        (void)clear_test_environment("BAKUON_TEST_DELAY_PING_RECEIVED_FILE");
+        std::filesystem::remove(delayed_marker_path, delayed_marker_error);
         return fail("request from the exited Generation was replayed or completed successfully");
     }
     const auto after_stale_completion = delayed_runtime.workers();
@@ -664,11 +715,16 @@ int main(int argc, char** argv)
         || after_stale_completion.front().generation != delayed_incarnation.generation + 1U
         || after_stale_completion.front().state != bakuon::supervisor::WorkerState::Ready) {
         (void)delayed_runtime.stop();
+        (void)clear_test_environment("BAKUON_TEST_DELAY_PING_RECEIVED_FILE");
+        std::filesystem::remove(delayed_marker_path, delayed_marker_error);
         return fail("late completion from an old Generation changed replacement Worker state");
     }
     status = delayed_runtime.stop();
-    if (!status)
-        return fail("delayed-response runtime did not stop cleanly");
+    const bool delayed_environment_cleared =
+        clear_test_environment("BAKUON_TEST_DELAY_PING_RECEIVED_FILE");
+    std::filesystem::remove(delayed_marker_path, delayed_marker_error);
+    if (!status || !delayed_environment_cleared)
+        return fail("delayed-response runtime did not stop and clean up its test marker");
 
     bakuon::supervisor::Supervisor stop_race_runtime{constrained_policy};
     status = stop_race_runtime.start(argv[6], 1U);
