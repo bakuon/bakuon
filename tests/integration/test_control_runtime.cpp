@@ -352,13 +352,14 @@ int main(int argc, char** argv)
     }
     const auto add_a_status = add_a.get();
     const auto add_b_status = add_b.get();
+    std::this_thread::sleep_for(std::chrono::milliseconds{200});
     const auto ping_a_status = runtime.ping("worker-concurrent-a");
     const auto ping_b_status = runtime.ping("worker-concurrent-b");
     if (!add_a_status || !add_b_status || !ping_a_status || !ping_b_status) {
         const auto report = [](std::string_view label, const bakuon::core::Status& value) {
             std::cerr << label << ": code="
                       << static_cast<std::uint32_t>(value.code)
-                      << ", message=" << value.message << '\\n';
+                      << ", message=" << value.message << '\n';
         };
         report("add worker-concurrent-a", add_a_status);
         report("add worker-concurrent-b", add_b_status);
@@ -369,7 +370,7 @@ int main(int argc, char** argv)
                       << ", state=" << static_cast<unsigned int>(worker.state)
                       << ", ready=" << worker.ready
                       << ", generation=" << worker.generation
-                      << ", pid=" << worker.pid << '\\n';
+                      << ", pid=" << worker.pid << '\n';
         }
         return EXIT_FAILURE;
     }
