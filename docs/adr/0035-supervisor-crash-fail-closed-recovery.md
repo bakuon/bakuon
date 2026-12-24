@@ -134,7 +134,7 @@ This test expands the end-to-end coverage; it does not simulate power loss, file
 
 ## POSIX Parent-Death Watchdog
 
-- Linux Workers install `PR_SET_PDEATHSIG` with an uncatchable termination signal before adopting Runtime resources. The Worker compares `getppid()` before and after installing the setting to close the parent-exit race.
-- macOS Workers start a small detached watchdog that polls the captured parent PID and exits immediately when reparented. Failure to create the watchdog prevents Worker startup.
+- Linux and macOS Workers start a small detached watchdog that polls the captured parent PID and exits when the Worker is reparented after the Supervisor process exits. The watchdog observes the parent **process**, not the thread that happened to launch the Worker. This distinction is required because dynamic Worker additions may be initiated by short-lived caller threads; Linux `PR_SET_PDEATHSIG` is tied to the creating parent thread and would incorrectly kill a Worker when that thread exits normally.
+- Failure to create the watchdog prevents Worker startup. The Worker verifies the parent PID again after starting the watchdog to close the parent-exit race.
 - The watchdog is only a prompt termination mechanism. Replacement Supervisor recovery still requires both the recorded process incarnation to be absent and the exact liveness token to exist but be released; IPC disconnect, parent PID change, or watchdog execution is never used as the cleanup authorization.
 - The hard-crash integration test now requires the old Worker incarnation and liveness token to be gone within a bounded five-second window before replacement startup. Windows continues to rely on Job Object kill-on-close and is checked against the same termination proof.
