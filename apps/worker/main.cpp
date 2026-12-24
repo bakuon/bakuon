@@ -330,7 +330,7 @@ int main(int argc, char** argv)
                 std::ofstream marker(marker_path, std::ios::binary | std::ios::trunc);
                 if (!marker)
                     return 17;
-                marker << "received\\n";
+                marker << "received";
                 marker.close();
                 if (!marker)
                     return 17;
