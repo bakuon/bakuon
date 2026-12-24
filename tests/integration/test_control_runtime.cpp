@@ -347,7 +347,7 @@ int main(int argc, char** argv)
         == std::future_status::ready;
     if (!add_a_ready || !add_b_ready) {
         std::cerr << "FAIL: concurrent Worker add timed out (a_ready="
-                  << add_a_ready << ", b_ready=" << add_b_ready << ")\\n";
+                  << add_a_ready << ", b_ready=" << add_b_ready << ")\n";
         return EXIT_FAILURE;
     }
     const auto add_a_status = add_a.get();
@@ -687,7 +687,7 @@ int main(int argc, char** argv)
     status = stop_result.get();
     if (!status) {
         std::cerr << "Supervisor stop status: " << status.message
-                  << " (code=" << static_cast<std::uint32_t>(status.code) << ")\\n";
+                  << " (code=" << static_cast<std::uint32_t>(status.code) << ")\n";
         return fail("Supervisor stop raced with process exit and did not complete cleanly");
     }
     std::this_thread::sleep_for(std::chrono::milliseconds{150});
