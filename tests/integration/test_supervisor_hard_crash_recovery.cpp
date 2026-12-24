@@ -238,182 +238,182 @@ int main(int argc, char** argv)
     constexpr std::size_t recovery_cycles = 3U;
 
     for (std::size_t cycle = 0U; cycle < recovery_cycles; ++cycle) {
-    const auto unique_id = bakuon::platform::make_process_instance_id();
-    const auto ready_path = std::filesystem::temp_directory_path()
-        / ("bakuon-supervisor-crash-" + unique_id + ".ready");
-    const auto segment_name = "bakuon-crash-segment-" + unique_id;
+        const auto unique_id = bakuon::platform::make_process_instance_id();
+        const auto ready_path = std::filesystem::temp_directory_path()
+            / ("bakuon-supervisor-crash-" + unique_id + ".ready");
+        const auto segment_name = "bakuon-crash-segment-" + unique_id;
 
-    std::filesystem::remove(manifest_path(), filesystem_error);
-    filesystem_error.clear();
+        std::filesystem::remove(manifest_path(), filesystem_error);
+        filesystem_error.clear();
 
-    bakuon::platform::Process crashed_supervisor;
-    const bakuon::platform::ProcessSpec child_spec{
-        self_executable.string(),
-        {"--supervisor-child", argv[1], ready_path.string(), segment_name},
-        {}};
-    auto status = bakuon::platform::Process::launch(child_spec, crashed_supervisor);
-    if (!require(static_cast<bool>(status), "failed to launch Supervisor fixture"))
-        return EXIT_FAILURE;
+        bakuon::platform::Process crashed_supervisor;
+        const bakuon::platform::ProcessSpec child_spec{
+            self_executable.string(),
+            {"--supervisor-child", argv[1], ready_path.string(), segment_name},
+            {}};
+        auto status = bakuon::platform::Process::launch(child_spec, crashed_supervisor);
+        if (!require(static_cast<bool>(status), "failed to launch Supervisor fixture"))
+            return EXIT_FAILURE;
 
-    const auto ready_deadline = std::chrono::steady_clock::now()
-        + std::chrono::seconds{15};
-    while (std::chrono::steady_clock::now() < ready_deadline
-           && !std::filesystem::exists(ready_path)) {
-        int exit_code{};
-        if (crashed_supervisor.wait(0, exit_code))
-            break;
-        std::this_thread::sleep_for(std::chrono::milliseconds{10});
-    }
-    if (!require(std::filesystem::exists(ready_path),
-                 "Supervisor fixture did not publish its ready marker")) {
-        static_cast<void>(crashed_supervisor.terminate());
-        int exit_code{};
-        static_cast<void>(crashed_supervisor.wait(5000, exit_code));
-        return EXIT_FAILURE;
-    }
+        const auto ready_deadline = std::chrono::steady_clock::now()
+            + std::chrono::seconds{15};
+        while (std::chrono::steady_clock::now() < ready_deadline
+               && !std::filesystem::exists(ready_path)) {
+            int exit_code{};
+            if (crashed_supervisor.wait(0, exit_code))
+                break;
+            std::this_thread::sleep_for(std::chrono::milliseconds{10});
+        }
+        if (!require(std::filesystem::exists(ready_path),
+                     "Supervisor fixture did not publish its ready marker")) {
+            static_cast<void>(crashed_supervisor.terminate());
+            int exit_code{};
+            static_cast<void>(crashed_supervisor.wait(5000, exit_code));
+            return EXIT_FAILURE;
+        }
 
-    bakuon::core::Status manifest_status;
-    const auto stale_manifest = bakuon::process::RecoveryManifestStore::load(
-        manifest_path(), manifest_status);
-    if (!require(manifest_status && stale_manifest.has_value()
-                     && stale_manifest->workers.size() == 1U
-                     && stale_manifest->shared_memory_names.size() == 1U
-                     && stale_manifest->shared_memory_names.front() == segment_name,
-                 "Supervisor fixture did not persist its Worker and shared-memory ownership")) {
-        static_cast<void>(crashed_supervisor.terminate());
-        int exit_code{};
-        static_cast<void>(crashed_supervisor.wait(5000, exit_code));
-        return EXIT_FAILURE;
-    }
+        bakuon::core::Status manifest_status;
+        const auto stale_manifest = bakuon::process::RecoveryManifestStore::load(
+            manifest_path(), manifest_status);
+        if (!require(manifest_status && stale_manifest.has_value()
+                         && stale_manifest->workers.size() == 1U
+                         && stale_manifest->shared_memory_names.size() == 1U
+                         && stale_manifest->shared_memory_names.front() == segment_name,
+                     "Supervisor fixture did not persist its Worker and shared-memory ownership")) {
+            static_cast<void>(crashed_supervisor.terminate());
+            int exit_code{};
+            static_cast<void>(crashed_supervisor.wait(5000, exit_code));
+            return EXIT_FAILURE;
+        }
 
-    const auto old_runtime_id = stale_manifest->runtime_instance_id;
-    const auto old_process_instance_id =
-        stale_manifest->workers.front().process_instance_id;
-    std::uint64_t old_resource_id{};
-    std::uint64_t old_resource_generation{};
-    std::uint64_t old_transfer_id{};
-    std::string old_transfer_process_id;
-    std::ifstream ready_file(ready_path, std::ios::binary);
-    ready_file >> old_resource_id >> old_resource_generation
-               >> old_transfer_process_id >> old_transfer_id;
-    if (!require(static_cast<bool>(ready_file) && old_resource_id != 0U
-                     && old_resource_generation != 0U && old_transfer_id != 0U
-                     && old_transfer_process_id == old_process_instance_id,
-                 "Supervisor fixture did not activate and publish its Native Handle transfer")) {
-        static_cast<void>(crashed_supervisor.terminate());
-        int exit_code{};
-        static_cast<void>(crashed_supervisor.wait(5000, exit_code));
-        return EXIT_FAILURE;
-    }
-    const bakuon::platform::NativeHandleTransferIdentity old_transfer_identity{
-        old_resource_id, old_resource_generation, old_transfer_process_id, old_transfer_id};
-    ready_file.close();
-    status = crashed_supervisor.terminate();
-    if (!require(static_cast<bool>(status), "failed to hard-terminate Supervisor fixture"))
-        return EXIT_FAILURE;
+        const auto old_runtime_id = stale_manifest->runtime_instance_id;
+        const auto old_process_instance_id =
+            stale_manifest->workers.front().process_instance_id;
+        std::uint64_t old_resource_id{};
+        std::uint64_t old_resource_generation{};
+        std::uint64_t old_transfer_id{};
+        std::string old_transfer_process_id;
+        std::ifstream ready_file(ready_path, std::ios::binary);
+        ready_file >> old_resource_id >> old_resource_generation
+                   >> old_transfer_process_id >> old_transfer_id;
+        if (!require(static_cast<bool>(ready_file) && old_resource_id != 0U
+                         && old_resource_generation != 0U && old_transfer_id != 0U
+                         && old_transfer_process_id == old_process_instance_id,
+                     "Supervisor fixture did not activate and publish its Native Handle transfer")) {
+            static_cast<void>(crashed_supervisor.terminate());
+            int exit_code{};
+            static_cast<void>(crashed_supervisor.wait(5000, exit_code));
+            return EXIT_FAILURE;
+        }
+        const bakuon::platform::NativeHandleTransferIdentity old_transfer_identity{
+            old_resource_id, old_resource_generation, old_transfer_process_id, old_transfer_id};
+        ready_file.close();
+        status = crashed_supervisor.terminate();
+        if (!require(static_cast<bool>(status), "failed to hard-terminate Supervisor fixture"))
+            return EXIT_FAILURE;
 
-    int supervisor_exit_code{};
-    status = crashed_supervisor.wait(5000, supervisor_exit_code);
-    if (!require(static_cast<bool>(status), "hard-terminated Supervisor was not reaped"))
-        return EXIT_FAILURE;
+        int supervisor_exit_code{};
+        status = crashed_supervisor.wait(5000, supervisor_exit_code);
+        if (!require(static_cast<bool>(status), "hard-terminated Supervisor was not reaped"))
+            return EXIT_FAILURE;
 
-    if (!require(wait_for_worker_termination(
-                     stale_manifest->workers.front(), std::chrono::seconds{5}),
-                 "old Worker process identity and liveness token were not released promptly after Supervisor death"))
-        return EXIT_FAILURE;
+        if (!require(wait_for_worker_termination(
+                         stale_manifest->workers.front(), std::chrono::seconds{5}),
+                     "old Worker process identity and liveness token were not released promptly after Supervisor death"))
+            return EXIT_FAILURE;
 
-    const auto pool_size = bakuon::memory::FixedBufferPool::required_size(2U, 64U, 64U);
-    const auto queue_size = bakuon::memory::MpscEventQueue::required_size(4U);
-    if (!require(pool_size.has_value() && queue_size.has_value(),
-                 "failed to calculate data-plane fixture size"))
-        return EXIT_FAILURE;
-    const auto pool_offset =
-        static_cast<std::uint64_t>(sizeof(bakuon::memory::SegmentHeader));
-    const auto queue_offset = pool_offset + *pool_size;
-    const auto segment_size = static_cast<std::size_t>(queue_offset + *queue_size);
-    bakuon::memory::SegmentError segment_error{};
-    auto stale_segment = bakuon::memory::SharedMemorySegment::open(
-        segment_name, segment_size, segment_error);
-#if defined(_WIN32)
-    if (!require(!stale_segment,
-                 "Windows named mapping survived after its final process handle closed"))
-        return EXIT_FAILURE;
-#else
-    if (!require(static_cast<bool>(stale_segment),
-                 "POSIX shared-memory fixture disappeared before replacement recovery"))
-        return EXIT_FAILURE;
-    bakuon::memory::MemoryError queue_error{};
-    const auto stale_queue = bakuon::memory::MpscEventQueue::open(
-        stale_segment, queue_offset, queue_error);
-    if (!require(static_cast<bool>(stale_queue) && !stale_queue.is_quarantined(),
-                 "registered MPSC queue was unavailable before replacement recovery"))
-        return EXIT_FAILURE;
-#endif
+        const auto pool_size = bakuon::memory::FixedBufferPool::required_size(2U, 64U, 64U);
+        const auto queue_size = bakuon::memory::MpscEventQueue::required_size(4U);
+        if (!require(pool_size.has_value() && queue_size.has_value(),
+                     "failed to calculate data-plane fixture size"))
+            return EXIT_FAILURE;
+        const auto pool_offset =
+            static_cast<std::uint64_t>(sizeof(bakuon::memory::SegmentHeader));
+        const auto queue_offset = pool_offset + *pool_size;
+        const auto segment_size = static_cast<std::size_t>(queue_offset + *queue_size);
+        bakuon::memory::SegmentError segment_error{};
+        auto stale_segment = bakuon::memory::SharedMemorySegment::open(
+            segment_name, segment_size, segment_error);
+    #if defined(_WIN32)
+        if (!require(!stale_segment,
+                     "Windows named mapping survived after its final process handle closed"))
+            return EXIT_FAILURE;
+    #else
+        if (!require(static_cast<bool>(stale_segment),
+                     "POSIX shared-memory fixture disappeared before replacement recovery"))
+            return EXIT_FAILURE;
+        bakuon::memory::MemoryError queue_error{};
+        const auto stale_queue = bakuon::memory::MpscEventQueue::open(
+            stale_segment, queue_offset, queue_error);
+        if (!require(static_cast<bool>(stale_queue) && !stale_queue.is_quarantined(),
+                     "registered MPSC queue was unavailable before replacement recovery"))
+            return EXIT_FAILURE;
+    #endif
 
-    bakuon::supervisor::Supervisor replacement;
-    status = replacement.start(argv[1], 1U);
-    if (!require(static_cast<bool>(status),
-                 "replacement Supervisor failed end-to-end crash recovery"))
-        return EXIT_FAILURE;
+        bakuon::supervisor::Supervisor replacement;
+        status = replacement.start(argv[1], 1U);
+        if (!require(static_cast<bool>(status),
+                     "replacement Supervisor failed end-to-end crash recovery"))
+            return EXIT_FAILURE;
 
-    const auto replacement_workers = replacement.workers();
-    const auto recovered_manifest = bakuon::process::RecoveryManifestStore::load(
-        manifest_path(), manifest_status);
-    const bool fresh_runtime = recovered_manifest.has_value()
-        && manifest_status
-        && recovered_manifest->runtime_instance_id != old_runtime_id
-        && replacement_workers.size() == 1U
-        && replacement_workers.front().ready
-        && replacement_workers.front().process_instance_id != old_process_instance_id
-        && recovered_manifest->workers.size() == 1U
-        && recovered_manifest->workers.front().process_instance_id
-            == replacement_workers.front().process_instance_id
-        && recovered_manifest->shared_memory_names.empty()
-        && replacement.native_handle_transfers().transfer_count() == 0U
-        && !replacement.native_handle_transfers().inspect(old_transfer_identity)
-        && !replacement.resource_registry().inspect(
-            bakuon::resource::ResourceId{old_resource_id, old_resource_generation}).has_value();
-    if (!require(fresh_runtime,
-                 "replacement Supervisor reused stale Runtime or Worker identity")) {
-        static_cast<void>(replacement.stop());
-        return EXIT_FAILURE;
-    }
+        const auto replacement_workers = replacement.workers();
+        const auto recovered_manifest = bakuon::process::RecoveryManifestStore::load(
+            manifest_path(), manifest_status);
+        const bool fresh_runtime = recovered_manifest.has_value()
+            && manifest_status
+            && recovered_manifest->runtime_instance_id != old_runtime_id
+            && replacement_workers.size() == 1U
+            && replacement_workers.front().ready
+            && replacement_workers.front().process_instance_id != old_process_instance_id
+            && recovered_manifest->workers.size() == 1U
+            && recovered_manifest->workers.front().process_instance_id
+                == replacement_workers.front().process_instance_id
+            && recovered_manifest->shared_memory_names.empty()
+            && replacement.native_handle_transfers().transfer_count() == 0U
+            && !replacement.native_handle_transfers().inspect(old_transfer_identity)
+            && !replacement.resource_registry().inspect(
+                bakuon::resource::ResourceId{old_resource_id, old_resource_generation}).has_value();
+        if (!require(fresh_runtime,
+                     "replacement Supervisor reused stale Runtime or Worker identity")) {
+            static_cast<void>(replacement.stop());
+            return EXIT_FAILURE;
+        }
 
-    stale_segment = bakuon::memory::SharedMemorySegment{};
-    auto removed_segment = bakuon::memory::SharedMemorySegment::open(
-        segment_name, segment_size, segment_error);
-    if (!require(!removed_segment,
-                 "replacement Supervisor left the old shared-memory object accessible")) {
-        static_cast<void>(replacement.stop());
-        return EXIT_FAILURE;
-    }
+        stale_segment = bakuon::memory::SharedMemorySegment{};
+        auto removed_segment = bakuon::memory::SharedMemorySegment::open(
+            segment_name, segment_size, segment_error);
+        if (!require(!removed_segment,
+                     "replacement Supervisor left the old shared-memory object accessible")) {
+            static_cast<void>(replacement.stop());
+            return EXIT_FAILURE;
+        }
 
-    status = replacement.stop();
-    std::filesystem::remove(ready_path, filesystem_error);
-    if (!require(static_cast<bool>(status),
-                 "replacement Supervisor failed to stop cleanly"))
-        return EXIT_FAILURE;
+        status = replacement.stop();
+        std::filesystem::remove(ready_path, filesystem_error);
+        if (!require(static_cast<bool>(status),
+                     "replacement Supervisor failed to stop cleanly"))
+            return EXIT_FAILURE;
 
-    if (!require(std::find(runtime_ids.begin(), runtime_ids.end(), old_runtime_id) == runtime_ids.end(),
-                 "crashed Runtime Instance ID was reused across recovery cycles"))
-        return EXIT_FAILURE;
-    runtime_ids.push_back(old_runtime_id);
-    if (!require(std::find(runtime_ids.begin(), runtime_ids.end(), recovered_manifest->runtime_instance_id)
-                     == runtime_ids.end(),
-                 "replacement Runtime Instance ID was reused across recovery cycles"))
-        return EXIT_FAILURE;
-    runtime_ids.push_back(recovered_manifest->runtime_instance_id);
+        if (!require(std::find(runtime_ids.begin(), runtime_ids.end(), old_runtime_id) == runtime_ids.end(),
+                     "crashed Runtime Instance ID was reused across recovery cycles"))
+            return EXIT_FAILURE;
+        runtime_ids.push_back(old_runtime_id);
+        if (!require(std::find(runtime_ids.begin(), runtime_ids.end(), recovered_manifest->runtime_instance_id)
+                         == runtime_ids.end(),
+                     "replacement Runtime Instance ID was reused across recovery cycles"))
+            return EXIT_FAILURE;
+        runtime_ids.push_back(recovered_manifest->runtime_instance_id);
 
-    if (!require(std::find(worker_ids.begin(), worker_ids.end(), old_process_instance_id) == worker_ids.end(),
-                 "crashed Worker Process Instance ID was reused across recovery cycles"))
-        return EXIT_FAILURE;
-    worker_ids.push_back(old_process_instance_id);
-    if (!require(std::find(worker_ids.begin(), worker_ids.end(),
-                                   replacement_workers.front().process_instance_id)
-                     == worker_ids.end(),
-                 "replacement Worker Process Instance ID was reused across recovery cycles"))
-        return EXIT_FAILURE;
-    worker_ids.push_back(replacement_workers.front().process_instance_id);
+        if (!require(std::find(worker_ids.begin(), worker_ids.end(), old_process_instance_id) == worker_ids.end(),
+                     "crashed Worker Process Instance ID was reused across recovery cycles"))
+            return EXIT_FAILURE;
+        worker_ids.push_back(old_process_instance_id);
+        if (!require(std::find(worker_ids.begin(), worker_ids.end(),
+                                       replacement_workers.front().process_instance_id)
+                         == worker_ids.end(),
+                     "replacement Worker Process Instance ID was reused across recovery cycles"))
+            return EXIT_FAILURE;
+        worker_ids.push_back(replacement_workers.front().process_instance_id);
     }
 
     return EXIT_SUCCESS;
