@@ -7,7 +7,6 @@
 
 #include <charconv>
 #include <chrono>
-#include <csignal>
 #include <cstdlib>
 #include <cstdint>
 #include <iostream>
@@ -17,10 +16,7 @@
 #include <thread>
 #include <utility>
 
-#if defined(__linux__)
-#    include <sys/prctl.h>
-#    include <unistd.h>
-#elif defined(__APPLE__)
+#if defined(__linux__) || defined(__APPLE__)
 #    include <unistd.h>
 #endif
 
@@ -121,12 +117,7 @@ constexpr auto kReconnectRetryDelay = 50ms;
 
 [[nodiscard]] bool install_parent_death_watchdog() noexcept
 {
-#if defined(__linux__)
-    const auto parent_process_id = ::getppid();
-    if (::prctl(PR_SET_PDEATHSIG, SIGKILL) != 0)
-        return false;
-    return ::getppid() == parent_process_id;
-#elif defined(__APPLE__)
+#if defined(__linux__) || defined(__APPLE__)
     const auto parent_process_id = ::getppid();
     try {
         std::thread([parent_process_id] {
