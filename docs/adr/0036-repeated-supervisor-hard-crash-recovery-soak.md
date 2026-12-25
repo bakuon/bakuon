@@ -1,6 +1,6 @@
 # ADR 0036: Repeated Supervisor Hard-Crash Recovery Soak
 
-- Status: Proposed
+- Status: Accepted
 - Date: 2026-12-24
 - Scope: P0.6e repeated fail-closed Supervisor crash recovery across fresh Runtime generations
 - Depends on: ADR 0035
