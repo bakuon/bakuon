@@ -279,7 +279,7 @@ P0.6a 的设计边界记录于 [ADR 0012](../adr/0012-shared-memory-segment-abi.
 - [x] P0.3 Automatic Reconnect & Restart Policy（项目负责人确认 P0.3d 四平台 CI 全部通过并合入 editor）
 - [x] P0.4 Dynamic Worker Membership（已合入 editor；macOS 回归由 P0.5 修复并通过四平台 CI）
 - [x] P0.5 Cross-platform Lifecycle Validation（PR #20；四平台 CI run 50072092149 全部成功）
-- [ ] P0.6 CPU Shared Memory & Resource Registry（实施中；P0.6a/P0.6b/P0.6c/P0.6d 已合并并通过四平台 CI；P0.6e 正在实施）
+- [x] P0.6 CPU Shared Memory & Resource Registry（P0.6a–P0.6e 已完成；P0.6e 的 Supervisor hard-crash 恢复、三轮恢复 soak 与损坏 Manifest fail-closed 集成验证均已合入 editor，并由项目负责人确认四平台 CI 通过；关键验收见 PR #76、#77 及 ADR 0035–0037）
 - [ ] P1 图形与数据面：在 P0 后续路线完成并经评审前不启动。
 
 注意：勾选状态代表项目阶段验收状态，不代表某个代码分支中存在相关接口或部分实现。每次阶段状态变更都必须附上对应 PR/commit、实际构建命令、测试结果和未解决限制。
@@ -363,3 +363,13 @@ P0.6a 的设计边界记录于 [ADR 0012](../adr/0012-shared-memory-segment-abi.
 
 
 **当前实现切片（Recovery Manifest 损坏时的 fail-closed 集成验证）：** 新增真实 Supervisor 启动集成测试：备份既有默认 Manifest，写入无效 Manifest 字节，创建独立共享内存哨兵对象，再通过正常 Supervisor::start() 尝试启动。测试要求启动失败、Worker 集合为空、损坏 Manifest 未被静默覆盖，并且哨兵共享内存仍可重新打开，以证明未验证的 Manifest 不能授权资源清理。测试不增加生产故障注入接口，使用平台 SharedMemory RAII，并恢复测试前 Manifest。设计记录于 ADR 0037；当前分支等待四平台 CI，本地构建/测试未运行。
+
+
+## P0.6 验收收口记录（2026-12-25）
+
+- P0.6e 的 Worker/Owner/Consumer 崩溃回收、Supervisor hard-crash fail-closed 恢复、共享内存 allow-list 清理、Native Handle 不恢复旧状态等既定边界，已由 editor 基线中的实现与集成测试覆盖。
+- PR #76（重复三轮 Supervisor hard-crash/recovery soak）已合并；项目负责人确认四平台 CI 全部通过。对应 ADR 0036 状态更新为 Accepted。
+- PR #77（损坏 Recovery Manifest fail-closed 集成测试）已合并；项目负责人确认四平台 CI 全部通过。对应 ADR 0037 状态更新为 Accepted。
+- ADR 0035 已为 Accepted。至此 P0.6a–P0.6e 全部完成；P0.6 状态勾选仅代表本路线定义范围，不代表 P1 图形/数据面或尚未定义的 Supervisor 状态持久化能力已经实现。
+- P1 仍保持未启动状态，须按项目既定路线另行评审后开始。
+- 本地构建/测试未运行；本次验收依据为已合并 PR 与项目负责人确认的四平台 CI，不将 CI 结果表述为本地验证。
