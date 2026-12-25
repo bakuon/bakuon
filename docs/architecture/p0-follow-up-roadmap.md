@@ -1,7 +1,7 @@
 # P0 后续实施路线
 
 > 状态基线：2026-12-20。本文记录 P0 Async IPC 基础能力验收后的后续实施顺序，是后续任务拆分、进度跟踪和阶段验收的依据。
-> 当前已通过 **P0 Async IPC 基础能力及 P0.1 至 P0.5**；P0.6a/P0.6b/P0.6c/P0.6d 已完成，P0.6e 正在实施。P0.6 完成并经评审前不启动 P1。
+> 当前 P0.1–P0.6 已按本路线定义完成并合入 `editor`；P0 总体验收审计与遗留风险核对仍在进行。P1 尚未启动，须在 P0 收尾审计完成并经评审后另行立项。
 
 ## 总体顺序
 
@@ -12,7 +12,7 @@
 | P0.3 | Automatic Reconnect & Restart Policy | Accepted | 实现连接恢复、进程重启、退避和重启预算 |
 | P0.4 | Dynamic Worker Membership | Accepted | 支持 Worker 动态加入、Drain、移除和优雅/强制停止 |
 | P0.5 | Cross-platform Lifecycle Validation | Accepted | 完成 Windows/Linux/macOS 生命周期验证与平台问题闭环 |
-| P0.6 | CPU Shared Memory & Resource Registry | In Progress | 建设 CPU 数据面、Lease/Owner/Generation 和崩溃回收 |
+| P0.6 | CPU Shared Memory & Resource Registry | Accepted | 建设 CPU 数据面、Lease/Owner/Generation 和崩溃回收 |
 
 ## P0.1 — Async IPC Reliability & Stress Testing
 
@@ -150,7 +150,7 @@
 
 ## P0.6 — CPU Shared Memory & Resource Registry
 
-**当前状态：** In Progress。按以下垂直切片推进：
+**当前状态：** Accepted。P0.6a–P0.6e 已完成；验收依据及明确边界见本文件末尾的 P0.6 验收收口记录，以及 ADR 0035–0037。
 
 - P0.6a：Segment Header、ABI Version、创建/打开验证和 Offset/Length/Alignment 边界检查。
 - P0.6b：Fixed Buffer Pool、Slot 状态机、SPSC Ring、MPSC Event Queue。
