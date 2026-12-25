@@ -216,7 +216,7 @@ P0.6a 的设计边界记录于 [ADR 0012](../adr/0012-shared-memory-segment-abi.
 - Windows DuplicateHandle 目标进程传递与失败清理有测试。
 - Linux GCC、Linux Clang、Windows MSVC、macOS Apple Clang CI 全部通过。
 
-### P0.6e — Owner Crash Recovery and Resource Reclamation（实施中）
+### P0.6e — Owner Crash Recovery and Resource Reclamation（已完成）
 
 设计边界记录于 [ADR 0017](../adr/0017-process-death-resource-recovery.md)；共享 Slot Owner 与恢复记录于 [ADR 0018](../adr/0018-shared-buffer-slot-owner-recovery.md)；MPSC Queue Session quarantine 记录于 [ADR 0020](../adr/0020-mpsc-event-queue-session-quarantine.md)；Native Handle 传递跟踪与协作撤销契约记录于 [ADR 0021](../adr/0021-native-handle-transfer-tracking-and-cooperative-revocation.md)。
 
