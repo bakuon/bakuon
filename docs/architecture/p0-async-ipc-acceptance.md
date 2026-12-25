@@ -20,12 +20,12 @@ This matrix records the P0 asynchronous control-plane implementation. It does no
 | Worker process exit changes readiness | Control integration test terminates a live Worker and waits for unready state | Implemented |
 | Concurrent idempotent shutdown | Control integration test calls `stop()` from two threads | Implemented |
 | Heartbeat timeout fault injection | Dedicated worker executable intentionally drops heartbeat responses; integration test verifies readiness is revoked | Added; project owner confirms the P0.2 merged-branch CI matrix passed on Linux GCC, Linux Clang, Windows MSVC, and macOS Apple Clang |
-| Timeout/cancel/disconnect/close terminal race | Controlled stream/timer stress test races all terminal paths for 256 iterations and checks exactly-once completion | Added; project owner reports Linux GCC/Clang and Windows MSVC CI build/tests passed; macOS build failure remains open |
-| Write failure/close queue drain race | Controlled stream stress test races write failure against close for 256 iterations and checks all queued completions | Added; project owner reports Linux GCC/Clang and Windows MSVC CI build/tests passed; macOS build failure remains open |
-| Partial write queue ordering | Controlled stream completes writes in 2-byte fragments and verifies concatenated frame order | Added; project owner reports Linux GCC/Clang and Windows MSVC CI build/tests passed; macOS build failure remains open |
-| Supervisor shutdown concurrent with Ping calls | Control integration test races 32 concurrent PING calls with two stop callers | Added; project owner reports Linux GCC/Clang and Windows MSVC CI build/tests passed; macOS build failure remains open |
+| Timeout/cancel/disconnect/close terminal race | Controlled stream/timer stress test races all terminal paths for 256 iterations and checks exactly-once completion | Added; the initial macOS portability failure was fixed in P0.2 by replacing unavailable C++20 jthread/stop_token usage; the project owner confirmed the merged P0.2 branch passed the complete Linux GCC, Linux Clang, Windows MSVC, and macOS Apple Clang CI matrix, including these P0.1 tests |
+| Write failure/close queue drain race | Controlled stream stress test races write failure against close for 256 iterations and checks all queued completions | Added; the initial macOS portability failure was fixed in P0.2 by replacing unavailable C++20 jthread/stop_token usage; the project owner confirmed the merged P0.2 branch passed the complete Linux GCC, Linux Clang, Windows MSVC, and macOS Apple Clang CI matrix, including these P0.1 tests |
+| Partial write queue ordering | Controlled stream completes writes in 2-byte fragments and verifies concatenated frame order | Added; the initial macOS portability failure was fixed in P0.2 by replacing unavailable C++20 jthread/stop_token usage; the project owner confirmed the merged P0.2 branch passed the complete Linux GCC, Linux Clang, Windows MSVC, and macOS Apple Clang CI matrix, including these P0.1 tests |
+| Supervisor shutdown concurrent with Ping calls | Control integration test races 32 concurrent PING calls with two stop callers | Added; the initial macOS portability failure was fixed in P0.2 by replacing unavailable C++20 jthread/stop_token usage; the project owner confirmed the merged P0.2 branch passed the complete Linux GCC, Linux Clang, Windows MSVC, and macOS Apple Clang CI matrix, including these P0.1 tests |
 | OS-specific transport isolation | CMake selects Windows Named Pipe or POSIX Unix socket translation unit | Implemented |
-| macOS C++20 thread support | Replace unavailable `std::jthread`/`std::stop_token` usage with `std::thread` plus explicit join in `AsyncIoRuntime` | Fix submitted in P0.2 branch; Apple Clang CI rerun pending |
+| macOS C++20 thread support | Replace unavailable `std::jthread`/`std::stop_token` usage with `std::thread` plus explicit join in `AsyncIoRuntime` | Fixed in P0.2; the project owner confirmed the merged P0.2 branch passed macOS Apple Clang CI |
 
 ## CI matrix
 
@@ -38,16 +38,17 @@ Every implementation commit triggers the repository `c++ ci` pull-request workfl
 
 P0.1 is accepted. The project owner confirms that the P0.2 merged branch passed the complete CI matrix (Ubuntu 24.04/GCC, Ubuntu 24.04/Clang, Windows 2022/MSVC, macOS 15/Apple Clang), including the P0.1 tests. The macOS C++20 thread portability fix was included in P0.2. This does not complete the broader P0.5 platform lifecycle stress/sanitizer validation. The platform validation table is updated from actual job results, not from workflow dispatch or queue status alone.
 
-## Follow-on gaps (not part of this acceptance claim)
+## Later P0 phases and remaining verification boundaries
 
-后续任务的正式顺序、阶段状态和验收边界见 [P0 后续实施路线](p0-follow-up-roadmap.md)。当前基础能力验收不代表 P0 全部完成，也不构成进入 P1 的批准。
+This matrix is specifically the P0 Async IPC acceptance record. The later P0 phases listed below were subsequently implemented and accepted as separate roadmap stages; their current status and evidence are maintained in [P0 后续实施路线](p0-follow-up-roadmap.md).
 
-- Automatic reconnect and bounded restart/backoff policy.
-- Worker generation identity and stale-generation rejection.
-- Dynamic Worker add/remove and drain semantics.
-- Dedicated Windows Named Pipe cancellation/lifetime stress tests.
-- Cross-platform stress/sanitizer verification of the newly added timeout, cancellation, disconnect, close, write-failure, and Supervisor-shutdown interleaving tests.
-- A control-strand migration consistent with the target architecture in ADR 0005.
+- Supervisor Control Strand and Worker identity/generation fencing: accepted in P0.2.
+- Automatic reconnect and bounded restart/backoff policy: accepted in P0.3.
+- Dynamic Worker add/remove and drain semantics: accepted in P0.4.
+- Cross-platform lifecycle validation: accepted in P0.5.
+- CPU shared-memory data plane and resource lifecycle/recovery: accepted in P0.6.
+
+The P0.1 acceptance claim is based on the merged P0.2 branch's four-platform CI confirmation, which included the P0.1 tests. It does not claim that a separate Sanitizer run was performed, nor does it authorize P1. P1 remains subject to the P0 closeout review and separate approval.
 
 ## Related decisions
 
