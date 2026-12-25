@@ -310,7 +310,9 @@ P0.6a 的设计边界记录于 [ADR 0012](../adr/0012-shared-memory-segment-abi.
 - [AI 工程实施规范](ai-engineering-spec.md)
 
 
-### P0.6e — Supervisor Crash Fail-Closed Recovery（实施中）
+### P0.6e — Supervisor Crash Fail-Closed Recovery（Accepted）
+
+**状态说明：** 本节下方的逐项切片记录按实施当时的时间顺序保留，其中“当前实现切片”“后续”“待 CI”“仍未实现”等措辞是历史快照，不代表当前状态。最终验收状态以本节末尾的 **P0.6 验收收口记录（2026-12-25）**、ADR 0035–0037 及已合并的 editor 基线为准。P0.6e 已完成并通过 Linux GCC、Linux Clang、Windows MSVC、macOS Apple Clang 四平台 CI；本地构建/测试未运行。
 
 设计边界记录于 [ADR 0035](../adr/0035-supervisor-crash-fail-closed-recovery.md)。
 
