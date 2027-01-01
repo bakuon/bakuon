@@ -492,3 +492,39 @@ Stage 1 仍为 in progress，不签发全仓审计通过结论。已经完成第
 - Confirmed current PR head CI run 53113767347 completed successfully for Ubuntu GCC, Ubuntu Clang, Windows MSVC and macOS Apple Clang, including configure, build, repeated recovery integration test and test steps.
 - Stage 1 remains in progress. Protocol compatibility, Core error propagation, full Supervisor callback/destruction mapping and the complete lock-order graph remain open audit gates.
 - No runtime source or test code changed in this audit continuation.
+
+## 20. Core Status and recovery error propagation
+
+### Core Status abstraction
+
+- `include/bakuon/core/result.hpp` currently defines `ErrorCode` and `Status`; it does not define a generic `Result<T>`.
+- `Status::operator bool()` is explicit and returns true only for `ErrorCode::Ok`. The reviewed IPC/process APIs use this convention consistently in the inspected paths.
+- Value-bearing APIs use standard-library value/optional returns (for example, memory pool recovery returns `std::optional<BufferPoolRecoveryReport>` and resource acquisition returns `std::optional<ResourceLease>`).
+- No blanket error-code remapping defect was established in this pass. The audit instead found a concrete recovery caller that discards failure-bearing return values; this is recorded below.
+
+### AUD-REC-014 — Supervisor discards shared-memory recovery failure signals and clears recovery ownership
+
+- Category: recovery correctness / error propagation.
+- Priority: P0-High, confirmed implementation behavior; impact requires deterministic fault injection.
+- Evidence:
+  - `Supervisor::recover_process_resources` in `src/process/supervisor.cpp` calls `FixedBufferPool::recover_process(process_id)` and discards its `std::optional<BufferPoolRecoveryReport>` result.
+  - The same function calls `MpscEventQueue::quarantine()` and discards its `bool` result.
+  - After these calls, it unconditionally erases the dead process instance ID from each affected session's `process_instance_ids` and erases the process ID from `SharedState::recovering_processes`.
+  - `FixedBufferPool::recover_process` can return `std::nullopt` when its header/process identity is invalid or a slot lookup fails. `MpscEventQueue::quarantine` returns false when its header is unavailable.
+  - The resource registry's `recover_process` returns a `RecoveryReport`, not a Status; its report should be evaluated separately from the shared-memory operation results.
+- Impact: if shared-memory metadata is invalid and a pool recovery returns nullopt, or a queue cannot be quarantined, Supervisor drops its per-process recovery tracking anyway. The session may then appear detached from that dead process while stale/inconsistent shared-memory state remains. The current implementation does not preserve a retry/failure marker or propagate the recovery failure to the caller.
+- Qualification: normal valid-session crash recovery may never hit these failure branches. This finding does not claim a reproduced leak or data corruption; it identifies an error path whose failure result is currently unobservable to Supervisor.
+- Existing tests cover ordinary BufferPool slot recovery and queue quarantine behavior, but the audit has not found a Supervisor integration test that injects a failed pool recovery or failed queue quarantine and asserts fail-closed tracking.
+- Recommended follow-up:
+  1. Collect each recovery result and distinguish successful recovery, already-quarantined/terminal state, and invalid/unrecoverable metadata.
+  2. Do not erase the process/session recovery marker until all affected resources have reached a documented terminal state.
+  3. On unrecoverable metadata, retain a fail-closed/quarantined session state and surface a structured diagnostic; do not blindly retry a permanently invalid mapping.
+  4. Add deterministic fault-injection tests for invalid pool slot/header state and unavailable queue header, asserting that Supervisor does not report recovery complete or silently drop the failure.
+- Acceptance: tests prove successful recovery, idempotent already-terminal handling, and failure retention/quarantine; four-platform CI passes without weakening existing crash-recovery tests.
+
+## 21. Updated Stage 1 gate
+
+- Added AUD-REC-014 based on the concrete discarded recovery results in `recover_process_resources`.
+- Core Status conventions were inspected; no broad API redesign or generic Result<T> introduction is recommended from this evidence alone.
+- Remaining Stage 1 gates: full protocol compatibility matrix; deterministic AsyncFramedChannel close/completion races; recovery failure injection; complete Supervisor callback/destruction map; complete lock-order graph; reconciliation of all intentionally ignored Status/optional/bool/RecoveryReport results.
+- Stage 1 remains in progress. No runtime source or test code changed in this continuation.
