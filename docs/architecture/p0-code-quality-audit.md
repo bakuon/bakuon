@@ -429,3 +429,66 @@ Stage 1 仍为 in progress，不签发全仓审计通过结论。已经完成第
 - SPSC/MPSC 的正常路径、capacity 检查和 sequence exhaustion 防护可在代码中定位，但极值和 corruption 分支缺少对应测试。
 - MPSC 当前单元测试只完成一个 capacity 周期，不能证明 cell sequence 多轮复用正确。
 - Stage 1 继续 in progress；后续需要检查 Protocol compatibility matrix、Core Result/Status 错误传播、session/callback 析构路径和全量锁图。
+
+## 17. Protocol compatibility and ACK validation
+
+### AUD-PROTO-012 — Protocol minor-version policy is split across message classes and lacks a single executable compatibility matrix
+
+- Category: protocol compatibility / documentation and evidence gap.
+- Priority: P0-Medium (audit finding; no confirmed interoperability defect).
+- Evidence:
+  - `protocols/control-v1.md` states that major versions must overlap and minor versions are negotiated within the selected major.
+  - Supervisor reconnect handshake validation in `src/process/supervisor.cpp` requires the peer Envelope minor and advertised minor range to include the current local minor.
+  - Ordinary `Response` validation requires `response.protocol_minor() >= ipc::kProtocolMinor`.
+  - Native Handle Register/Revoke ACK validation instead accepts `protocol_minor() <= ipc::kProtocolMinor`, while requiring exact major, runtime/process/worker identity and correlation.
+  - Registration ACK additionally validates the Pending transfer's expected request message ID and complete transfer metadata; revoke ACK validates the caller-supplied request ID, transfer identity and metadata.
+  - This is a deliberate message-class distinction in current code and must not be normalized mechanically. The source-level rationale and supported compatibility matrix are not fully stated in the protocol document.
+- Existing test evidence:
+  - `tests/integration/test_control_runtime.cpp` exercises successful handshake, reconnect and lifecycle paths, but does not provide a systematic matrix of lower/equal/higher minor values or malformed version ranges.
+  - `tests/unit/test_native_handle_revocation.cpp` checks ACK correlation and identity handling at the worker-side protocol handler; it does not directly exercise Supervisor's registration/revoke ACK minor-version gates.
+  - Native handle integration tests cover successful transfer/revoke and crash paths, but do not establish a complete protocol-minor compatibility matrix.
+- Risk: future changes to protocol minor or independent message evolution could accidentally make ordinary responses and native-handle ACKs incompatible, or silently broaden acceptance without a documented rule.
+- Recommended follow-up:
+  1. Document the intended per-message-class minor rule, including why ordinary Response and native-handle ACK rules differ.
+  2. Add table-driven tests for lower/equal/higher minor, major mismatch, malformed handshake ranges, zero/mismatched correlation IDs, and identity/metadata mismatch.
+  3. Keep the registration ACK's pending-request correlation check distinct from revoke ACK's explicit expected-request check unless an ADR changes the contract.
+- Acceptance: protocol compatibility table is reviewed against ADR 0005/0008 and implemented validation; deterministic tests cover each supported/rejected boundary on the existing four-platform CI.
+
+## 18. Async channel close/completion and Supervisor lifecycle ownership
+
+### AUD-IPC-013 — AsyncFramedChannel close-vs-I/O completion interleavings are not exhaustively demonstrated
+
+- Category: concurrency / callback lifetime.
+- Priority: P0-High proof item; not a reproduced race.
+- Positive implementation evidence:
+  - `AsyncFramedChannel::close` marks the channel closed under `Impl::mutex`, then closes the stream and drains queued write completions and pending request handlers outside the mutex.
+  - Read and write failure paths similarly transition `open` under the mutex and invoke extracted callbacks after releasing it.
+  - `fail_pending` clears the pending map before cancelling timers and invoking handlers; this supports single ownership of completion and avoids invoking user callbacks under the channel mutex.
+  - `AsyncByteStream` documents exactly-once completion and close cancellation. The implementation uses weak Impl references in I/O callbacks so a callback cannot retain a destroyed channel implementation.
+  - Supervisor channel callbacks generally capture weak SharedState and post state transitions to the control executor; Worker identity and channel epoch are checked on relevant reconnect paths.
+- Remaining proof gap:
+  - Existing controlled-stream stress tests cover close, cancellation, read/write failure and concurrent operations, but the audit did not establish deterministic coverage for every race between stream close, an already-dispatched read/write completion, timer cancellation/timeout, and reentrant user callbacks calling close/send/cancel.
+  - In particular, close may race with a completion that has already extracted a handler from internal state; tests should prove each accepted operation has exactly one externally visible terminal completion and no stale callback mutates a replacement session.
+- Recommended follow-up:
+  1. Add deterministic barriers to force close-before-completion and completion-before-close for both read and write.
+  2. Race timer expiry against response completion and explicit cancel; assert exactly one callback and no retained pending entry.
+  3. Exercise callbacks that re-enter close, async_send, async_request and cancel_request.
+  4. Assert callback execution remains outside internal mutexes and Supervisor callbacks remain fenced by WorkerId/Generation/ProcessInstanceId/channel epoch.
+- Acceptance: deterministic race tests plus existing stress suite pass on all four CI platforms; no test weakening.
+
+### Supervisor lifecycle ownership observations (no new confirmed defect)
+
+- `WorkerSession` owns Process, LocalChannel, optional sideband resources, AsyncFramedChannel, process identity, channel epoch, reconnect/heartbeat flags and transfer synchronization.
+- `SharedState` owns Worker/session collections, resource and transfer registries, shared-memory session maps, heartbeat timer ID, and a separate manifest mutex/state.
+- `lifecycle_mutex_` serializes public start/stop transactions; the control executor serializes Worker state transitions; `SharedState::mutex` protects snapshots and shared state; `manifest_mutex` protects recovery manifest state; WorkerSession has transfer and transfer-send mutexes.
+- Stop first marks the runtime not running on the control executor, cancels heartbeat, joins reconnect monitor, requests graceful shutdown, closes channels, waits/terminates processes, performs resource recovery, clears sessions on the control executor, then stops I/O and releases runtime lock.
+- Graceful shutdown request futures are waited with a bounded timeout, but their returned Status is currently discarded in the aggregation loop. This matches the earlier AUD-SUP-006 observation: process wait/termination remains the authoritative cleanup path, so this is not evidence that a Worker remains alive; the unresolved question is whether shutdown protocol failure/timeout should be reflected in stop diagnostics or the returned Status.
+- `invoke_control` still posts and blocks on `future.get()` without an executor-thread guard, timeout, or exception-to-promise conversion. The inspected call graph has not established an executor-thread self-call, but ADR 0008 requires synchronous adapters not to block an I/O handler. Keep this as an unclosed proof item until all call paths and executor failure behavior are covered.
+- The global lock-order graph is still incomplete. The reviewed paths did not establish a reverse nested lock edge, but that is not a proof of global acyclicity.
+
+## 19. Stage 1 continuation status
+
+- Added AUD-PROTO-012 and AUD-IPC-013 as compatibility/concurrency proof and coverage findings, not as confirmed runtime bugs.
+- Confirmed current PR head CI run 53113767347 completed successfully for Ubuntu GCC, Ubuntu Clang, Windows MSVC and macOS Apple Clang, including configure, build, repeated recovery integration test and test steps.
+- Stage 1 remains in progress. Protocol compatibility, Core error propagation, full Supervisor callback/destruction mapping and the complete lock-order graph remain open audit gates.
+- No runtime source or test code changed in this audit continuation.
