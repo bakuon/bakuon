@@ -271,3 +271,110 @@ Stage 1 仍为 in progress，不签发全仓审计通过结论。已经完成第
 - AUD-REC-005 与 AUD-MEM-004 保持高优先级风险，证据更具体，但尚未复现。
 - 未确认 P0-Blocker 级 correctness/security bug。
 - Stage 1 不能关闭；Stage 2 Supervisor 拆分设计和任何 P1 工作仍不得启动。
+
+
+---
+
+# Stage 1 第三轮审计补充（Supervisor 调度与 Native Handle Transfer）
+
+- 续接日期：2027-01-01
+- 审计分支：`ai/p0-stage1-audit-continuation-20270101`
+- PR：#82（保持 open；未请求合并）
+- 本轮范围：Supervisor invoke_control 调度边界、Native Handle Transfer 状态机/租约保留、Process/RuntimeLock 并发契约、相关 CTest 映射。
+
+## 11. Supervisor control executor 与同步等待审查
+
+### invoke_control 调用上下文
+
+- `src/process/supervisor.cpp:143-155` 的 `invoke_control` 将 handler post 到 `AsyncSerialExecutor`，随后在调用线程执行 `future.get()`；该 helper 本身没有 executor-thread 检测、超时或异常到 promise 的转换。
+- 本轮检查的调用点分布于握手接入、reconnect monitor、Worker 启停/恢复、公开 Supervisor API 和 stop 收尾。
+- 已查看的 channel/timer callback 对 control executor 使用 `post_control`，没有在这些 callback 中直接同步调用 `invoke_control`。
+- 当前静态调用图未发现明确的“control executor handler 内再次 invoke_control”路径；reconnect monitor 是独立线程，公开 lifecycle API 通过调用线程进入 helper。
+- 结论：尚不能把 self-wait 记为已确认死锁；但 helper 缺少运行时防护，未来新增内部调用或间接回调重入可能形成 executor 自等待。由于 `future.get()` 无超时，若 handler 未执行或未兑现 promise，调用方会无限等待。
+- 状态：Risk requiring proof / P0-High 审查项（不是已复现死锁）。
+- 建议：明确 AsyncSerialExecutor 的线程身份检测能力；在 helper 中拒绝 executor 自线程同步等待，或将该 helper 限定为非 executor 上下文并用断言/测试固定契约。另需核对 post 失败及 handler 异常时 promise 是否必然完成。
+
+### 锁序补充观察
+
+- `SharedState::mutex` 保护 Worker/session 与状态表；`manifest_mutex` 保护 RecoveryManifest；每个 WorkerSession 有 transfer/transfer-send mutex；NativeHandleTransferRegistry 和 receiver NativeHandleRegistry 各有内部 mutex。
+- Supervisor 的部分路径在持有 `SharedState::mutex` 时调用 transfer registry（例如建立 transfer record）；transfer registry 的 `cancel`、`complete_revoke`、`process_exited` 在持有自身 mutex 时销毁 retained ResourceLease，后者可能进入 ResourceRegistry 的释放路径。
+- `recover_process_resources` 先调用 transfer registry 的 `process_exited`，随后才取得 `SharedState::mutex`；本轮未发现由此构成的反向嵌套边。
+- 结论：目前已识别出锁嵌套边，但尚未形成所有函数/回调的完整锁图，不能宣称全局无环。必须继续核对 ResourceRegistry 的所有外部入口和 NativeHandleRegistry 的 registry-mutex/entry-mutex 顺序。
+
+## 12. Native Handle Transfer 状态机与测试映射
+
+### Registry 状态迁移（Supervisor 侧）
+
+| 当前状态 | 事件/入口 | 目标状态 | retained Export lease |
+|---|---|---|---|
+| Pending | 匹配且有效的 REGISTERED ACK | Active | 保留 |
+| Pending | 匹配且有效的拒绝 ACK / cancel | Failed | 释放 |
+| Active | begin_revoke | Revoking | 保留 |
+| Revoking | RELEASED ACK | Revoked | 释放 |
+| Revoking | IN_USE ACK | Revoking（允许重试） | 保留 |
+| Revoking | NOT_FOUND ACK | NotFound | 释放 |
+| Revoking | 无法确认的 ACK / timeout / send ambiguity | Unknown | 保留 |
+| Unknown | begin_revoke 重试 | Revoking | 保留 |
+| Pending / Active / Revoking / Unknown | 对应 Process Instance 确认 reap | ProcessExited | 释放 |
+
+- Terminal 判定为 Revoked、NotFound、ProcessExited、Failed；Unknown 不是 terminal，仍允许 revoke reconciliation。
+- ACK 消费会核对 protocol major/minor、runtime/source/target instance、Worker ID/generation、correlation ID、transfer identity 和 metadata；registration ACK 还要求记录处于 Pending 且 expected request message ID 非零。
+- Worker 进程 reap 后，`recover_process_resources` 以 Process Instance ID 调用 `native_handle_transfers.process_exited`，再处理共享内存 pool/queue 的进程恢复；旧进程 transfer 不会按 PID 或 Worker ID 单独匹配。
+
+### 已映射测试
+
+- `tests/unit/test_native_handle_transfer_registry.cpp`：Pending/重复 identity、非法迁移、Active、IN_USE 后重试、RELEASED terminal、Unknown 后重试、按 Process Instance ID reap、reap 幂等及进程隔离。
+- `tests/unit/test_native_handle_registry.cpp`：receiver 侧 handle ownership、borrow/release、InUse、duplicate、process identity 隔离和并发 borrow。
+- `tests/unit/test_native_handle_revocation.cpp`：receiver 侧 revoke IN_USE/RELEASED/NOT_FOUND、身份错误、registration ACK correlation 和 metadata 错误。
+- `tests/integration/test_supervisor_native_handle_transfer.cpp`：真实多进程 transfer、ACK 激活、Supervisor retained lease、协作 revoke 和 Worker reap 回收。
+- `tests/integration/test_supervisor_ambiguous_handle_transfer.cpp`：导入后 ACK 歧义、旧 incarnation reap、replacement Worker fencing。
+- `tests/integration/test_supervisor_consumer_crash_recovery.cpp` 与 `test_supervisor_multi_consumer_crash_recovery.cpp`：Owner/Consumer crash、不同 Consumer lease 独立保留及 reap 回收。
+- `tests/integration/test_supervisor_multi_owner_transfer_revoke_stress.cpp` 与 `test_supervisor_transfer_lifecycle_soak.cpp`：并发 transfer/revoke、跨 Owner/Consumer lease 计数和重复生命周期压力覆盖。
+- CMakeLists.txt 已注册上述 unit/integration targets；CI 的四平台 Test 步骤通过，但本轮没有逐项取得每个 CTest 的独立执行日志，因此不把 workflow success 解释为每个测试场景都已被单独审计。
+
+### AUD-RES-009 — NativeHandleTransferRegistry terminal records 无界保留
+
+- 分类：Resource lifecycle / long-running memory growth
+- 优先级：P0-Medium（需结合预期 Runtime 生命周期与转移频率确认）
+- 状态：Confirmed implementation behavior；产品保留策略待确认。
+- 证据：
+  - `src/process/native_handle_transfer_registry.cpp` 的 `Impl::records` 是按 TransferKey 存储的 map。
+  - `cancel`、`complete_revoke`、`process_exited` 只修改状态并释放 retained lease，没有 erase terminal record 的路径；`transfer_count()` 返回 map 总记录数。
+  - 单元测试和 integration soak 通过 inspect terminal snapshot 验证历史状态，说明保留历史记录是当前可观察行为。
+- 影响：Supervisor 长期运行且频繁 transfer/revoke/restart 时，记录数量随历史 transfer 数单调增长；每条记录保留 identity、metadata、Worker ID 等字符串数据。即使 lease 已释放，map 仍持续占用内存。
+- 不将其直接定性为缺陷：保留 terminal tombstone 可能是为重复 identity / stale operation fencing 服务；当前没有文档化的容量上限、保留期限或拒绝策略。
+- 建议：明确 tombstone 的安全需求和生命周期；评估有界历史/按进程 reap 清理/时间窗清理/容量上限，并证明清理后 stale identity 仍 fail-closed。若设计就是永久保留，必须定义最大 transfer 数或 Supervisor 重启边界及资源预算。
+- 验收：长时高频 transfer soak 记录 transfer_count 与内存增长；验证 tombstone 回收策略不会允许旧 transfer identity 重新注册或误命中新 transfer。
+
+## 13. Process 与 RuntimeLock 并发契约
+
+### AUD-PLAT-010 — Process 对象内部 reap 状态没有同步，线程安全契约未声明
+
+- 分类：Concurrency / public API contract
+- 优先级：P0-Medium
+- 状态：Risk requiring proof；不是已确认 Supervisor 内部 race。
+- 证据：
+  - `include/bakuon/platform/process.hpp` 对 `running() const`、`terminate()`、`wait()` 未声明线程安全/线程约束。
+  - `src/platform/process.cpp:290-319` 的 `running() const` 会写入 `Impl::reaped` 与 `Impl::code`；`wait()` 也会写入相同字段；这些访问没有对象级 mutex/atomic。
+  - `terminate()` 先调用 `running()`，因此并发调用 terminate/wait/running 也会触及同一可变状态。
+- Supervisor 当前调用路径的保护证据：
+  - reconnect monitor 在运行期间轮询/等待/终止 Worker；
+  - `stop()` 先将 running 置 false，再 join reconnect thread，之后才在调用线程执行最终 wait/terminate；
+  - dynamic Worker registration 期间以 `registration_in_progress` 阻止 reconnect monitor 同时处理该 session。
+- 结论：当前 Supervisor 主路径表现为串行所有权，但 Process 是独立 public 类型，没有明确 thread-confined / externally synchronized 契约。不能把 Supervisor 当前串行用法推广为 Process 对象可并发调用。
+- 建议：在 public header 明确同一 Process 实例必须外部同步；或若要求线程安全，则在 Impl 中设计一致的同步和 wait/reap 单一所有者语义。补充 concurrent API contract test 或静态约束。
+
+### RuntimeLock
+
+- `RuntimeLock::acquire/release/owns_lock` 直接读写 PIMPL handle/descriptor，没有对象级同步。
+- Supervisor 的 start/stop lifecycle 由 `lifecycle_mutex_` 串行化；本轮未发现 Supervisor 自身并发 acquire/release 的明确路径。
+- RuntimeLock 同样应明确对象级线程安全契约；OS 层文件锁负责跨进程互斥，不等于同一 C++ 对象的线程安全。
+
+## 14. 本轮结论与剩余 Gate
+
+- Native Handle Transfer 状态迁移和主要 crash/revoke/soak 测试已形成较完整映射；仍缺 Supervisor ACK validator 的定向畸形/延迟 ACK race 测试，以及 transfer tombstone retention policy。
+- 新增 AUD-RES-009、AUD-PLAT-010。
+- invoke_control 的内部调用图尚未发现 executor self-wait，但 helper 无自线程防护；该项继续作为 P0-High 风险审查项，不宣称已证明无死锁。
+- Process/RuntimeLock 当前 Supervisor 使用路径有串行证据，但 public object concurrency contract 仍需明确。
+- Stage 1 继续保持 in progress；仍需完成全量锁图、session/callback destruction paths、SPSC/MPSC sequence 边界、Protocol compatibility matrix、Core Result/Status、CTest 完整映射及 post-rename manifest fault injection。
+- 本轮未修改任何 runtime source/test；未启动 Stage 2 设计或 P1。
