@@ -177,3 +177,97 @@ Stage 1 仍未完成。完成前必须：
 - 形成完整覆盖矩阵、未覆盖清单和建议修复顺序。
 
 在 Stage 1 完成之前，不启动 Supervisor 拆分实现；先完成审计与 Stage 2 设计评审。
+
+
+---
+
+# Stage 1 第二轮审计补充（基线续接）
+
+- 续接日期：2027-01-01
+- 续接基线：editor @ b84238d63b41efa4815fb585fbaf5c1339c9f7c2
+- 审计分支：ai/p0-stage1-audit-continuation-20270101
+- 说明：PR #81 已合并；本节是其审计工作线的续接记录。前文首次审计的基线 SHA 保留为历史记录，不覆盖。
+
+## 7. 第二轮核验覆盖
+
+| 范围 | 本轮核验文件/证据 | 结论 |
+|---|---|---|
+| Recovery Manifest | src/process/recovery_manifest.cpp、include/bakuon/process/recovery_manifest.hpp、tests/unit/test_recovery_manifest.cpp | 编解码边界、重复 ID、pending identity、checksum 和 corrupt input 有测试；POSIX rename 后目录 fsync 失败没有故障注入覆盖 |
+| Supervisor manifest callers | src/process/supervisor.cpp：record_pending_worker、complete_worker_record、remove_worker_record、record_shared_memory_name、remove_shared_memory_name、recover_previous_workers | 已确认不同 caller 对 save failure 的内存回滚策略不一致；需对照 commit-outcome-unknown 语义 |
+| Async IPC | include/bakuon/ipc/async_framed_channel.hpp、src/ipc/async_framed_channel.cpp、tests/unit/test_async_framed_channel.cpp、tests/unit/test_async_framed_channel_stress.cpp | 有界写队列/请求数、请求 timeout/cancel、close/failure 清理路径；本轮静态检查未发现可直接确认的 exactly-once 违例，但仍需完整 race matrix 和故障注入 |
+| Shared Memory Data Plane | include/bakuon/memory/data_plane.hpp、src/memory/data_plane.cpp、tests/unit/test_memory_data_plane.cpp、tests/integration/test_shared_memory_data_plane.cpp、tests/integration/test_shared_memory_slot_recovery.cpp | layout/alignment/checked arithmetic/slot state 有大量显式校验；mapped object lifetime 与跨进程 atomic_ref 语义仍缺标准及平台依据 |
+| Resource Registry | include/bakuon/resource/resource_registry.hpp、src/resource/resource_registry.cpp、tests/unit/test_resource_registry.cpp、tests/integration/test_resource_crash_recovery.cpp | RegistryState 共享数据由 mutex 保护；ResourceLease 对象自身状态没有同步，需明确实例级线程安全契约 |
+| Build / CI | CMakeLists.txt、.github/workflows/ci.yml | 四平台构建矩阵；control integration 重复三次，其余 CTest 一次执行；未见 sanitizer job |
+| ADR | ADR 0005、0006、0034 | 0005/0006/0034 保持 Proposed；不能仅凭实现存在就自动升级状态 |
+
+## 8. 新增/细化发现
+
+### AUD-REC-005 补充 — manifest save failure 的 caller 回滚策略存在确定差异
+
+- 代码证据：
+  - POSIX write_atomically：临时文件写入后 fsync，rename 成功后再 open/fsync parent directory；后两步失败仍返回普通 Io。
+  - remove_worker_record：save 返回失败时恢复 previous_workers。
+  - record_shared_memory_name：save 返回失败时 pop_back。
+  - remove_shared_memory_name：先执行 SharedMemory::remove，再删除内存 allow-list 项；save 失败时将名称插回内存 vector。
+  - record_pending_worker 与 complete_worker_record：save 失败时不恢复已修改的内存 manifest。
+- 结论：已确认 API 目前不能区分 rename 前失败与 rename 后目录同步失败；在后一种情形，返回 Io 不足以证明目标文件仍是旧内容。不同 caller 的回滚行为可能令进程内 manifest 与路径当前可见内容分歧。
+- 状态仍为 Risk requiring proof，而不是已复现数据损坏。原因：当前测试没有注入 rename 成功后的目录 open/fsync 失败，也没有验证断电后的持久化结果。
+- 测试证据：tests/integration/test_supervisor_manifest_failure.cpp 通过把 manifest 路径替换为目录来阻止替换，验证的是 rename 前失败；没有命中 post-rename failure。
+- 建议：给写入层引入可区分的 commit outcome，或在失败后重新读取并校验目标文件；为每个 caller 明确“内存状态与磁盘状态”恢复策略。增加独立 fault-injection seam 覆盖 rename 成功、directory open 失败、directory fsync 失败三种情况。
+
+### AUD-MEM-004 补充 — create/open 的对象生命周期证据不足
+
+- create 路径将 trivially-copyable layout 值 memcpy 到共享映射，再将映射地址 reinterpret_cast 为 layout 类型指针；open 路径先 memcpy header 到局部对象完成元数据校验，再将映射区域 reinterpret_cast 为 layout 类型指针并进行 atomic_ref 访问。
+- 代码已验证的事实：layout 类型为 standard-layout/trivially-copyable，具有 alignas(64) 和 size/offset static_assert；resolve_region 会请求对齐；头部校验包含 region/offset/size 的 checked arithmetic。
+- 未证明事项：C++20 对外部 OS 映射存储中对象生命周期的建立方式；跨进程 atomic_ref 操作在 Windows/Linux/macOS 目标 ABI 上的保证；所有 header/slot/cell 原子字段的实际地址对齐证明。
+- 结论仍为 Risk requiring proof。仅凭 lock-free static_assert 不能证明跨进程同步语义；也不能仅凭 reinterpret_cast 断言已构成 UB。需要按实际 C++20 对象生命周期规则和各平台 ABI 给出书面证明或调整初始化方式。
+
+### AUD-RES-007 — ResourceLease 实例级线程安全契约未明确
+
+- 证据：RegistryState 的 resources/leases 和计数由 mutex 保护；ResourceLease::begin_use、release 会读写实例成员 lease_id_、resource_id_、state_value_、principal_id_、state_，这些成员本身没有 mutex/atomic。
+- 结论：多个线程并发调用同一个 ResourceLease 对象的方法会访问未同步的实例状态；目前 public header 没有明确声明 ResourceLease 是 thread-confined / externally synchronized，或提供实例级线程安全保证。
+- 分类：Concurrency / API contract risk。
+- 优先级：P0-Medium。
+- 不将其定性为已确认 bug：值类型可以合法采用单线程使用契约，但必须明确记录，并测试/审查跨线程 move 与析构边界。
+- 建议：在 public contract 中明确“同一 Lease 实例不可并发操作”；如果产品语义要求共享同一 Lease 实例，则需重新设计实例状态同步。不要误将 RegistryState mutex 视为 Lease 对象本身的线程安全保护。
+
+### AUD-IPC-008 — AsyncFramedChannel callback race 覆盖仍不完整
+
+- 证据：async_framed_channel.cpp 对 pending request 使用 mutex 保护 map，完成时先 erase 再调用 handler；close/read error/write error 都会抽取 pending callbacks 后在锁外调用；request timer 在 schedule_after 后回填 timer id，并处理 timer 已先完成的情况。
+- 正面观察：回调通常在锁外执行，避免用户 handler 在内部 mutex 下重入；pending request erase 提供单次完成的基本结构。
+- 未证明事项：stream 的 close 与 outstanding read/write completion 竞态、同步 close 回调、timer cancel 与 timeout callback 竞态、handler 重入 close/send/cancel 的全排列。
+- 分类：Concurrency / lifetime risk。
+- 优先级：P0-High（审查优先级，不代表已确认缺陷）。
+- 结论：本轮没有足够证据确认 exactly-once 违例；现有 stress test 不能替代确定性 race/fault-injection 覆盖。
+
+## 9. CMake / CI 测试执行审计
+
+- CI matrix：Ubuntu 24.04 GCC、Ubuntu 24.04 Clang、Windows 2022 MSVC、macOS 15 Apple Clang。
+- 每个平台执行 Conan dependency install、CMake configure、build。
+- 先将 bakuon.control.integration 以 --repeat until-fail:3 执行；随后执行 ctest -E bakuon.control.integration，其他已注册测试各执行一次。
+- 当前 workflow 未配置 ASan/UBSan/TSan 或 Windows 等价 sanitizer job。
+- 因此可确认“四平台构建 + 当前 CTest 注册集合执行”的 workflow 结构；不能从 PR workflow success 推导 sanitizer 已运行，也不能推导所有关键故障时序均被覆盖。
+- tests/unit/test_recovery_manifest.cpp 覆盖正常 round-trip、pending Worker record、非法半身份、重复 Worker、corrupt file；没有模拟文件系统 post-rename failure。
+- tests/integration/test_supervisor_manifest_failure.cpp 覆盖 manifest replacement 被目录阻断的 fail-closed 路径；该故障点发生在 rename 之前。
+
+## 10. Stage 1 当前状态与剩余 Gate
+
+Stage 1 仍为 in progress，不签发全仓审计通过结论。已经完成第二轮高风险路径静态核验，但以下项目仍未关闭：
+
+1. Supervisor 完整锁序图：state/lifecycle/manifest/session transfer/native registry/resource registry 的跨函数嵌套关系仍需逐路径核对。
+2. invoke_control 的 executor-thread self-wait：模板内部通过 future.get() 同步等待；需要证明所有调用均不在 control executor 自身执行上下文中，或增加可验证保护。
+3. WorkerSession/SharedState/timer/reconnect thread/channel callback 的析构和 stop/recover 失败路径仍需完整追踪。
+4. NativeHandleTransferRegistry + receiver registry + sideband + ACK + revoke 的状态机还需逐状态映射到测试，特别是 unknown/reap/tombstone/lease retention。
+5. Process Windows/POSIX wait/reap/terminate 以及 RuntimeLock 的并发调用、身份 fencing 仍需完成平台对照。
+6. SPSC/MPSC sequence wrap/exhaustion、corrupt descriptor、quarantine/recovery 的边界矩阵仍需逐项核对。
+7. Protocol schema compatibility、registration ACK 与普通 response 的 minor-version 规则仍需覆盖所有发送/接收入口。
+8. Core Result/Status 错误传播和公共头文件依赖图仍未逐项完成。
+9. 每个 CTest 的测试不变量映射、超时设置、平台排除条件与真实 workflow job 结果仍需汇总。
+10. 需要新增 post-rename manifest fault injection；需要为 sanitizer/TSan 可用平台建立明确的缺口或验证计划。
+
+### 本轮结论
+
+- 新增 AUD-RES-007、AUD-IPC-008。
+- AUD-REC-005 与 AUD-MEM-004 保持高优先级风险，证据更具体，但尚未复现。
+- 未确认 P0-Blocker 级 correctness/security bug。
+- Stage 1 不能关闭；Stage 2 Supervisor 拆分设计和任何 P1 工作仍不得启动。
