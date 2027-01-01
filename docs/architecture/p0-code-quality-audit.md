@@ -528,3 +528,44 @@ Stage 1 仍为 in progress，不签发全仓审计通过结论。已经完成第
 - Core Status conventions were inspected; no broad API redesign or generic Result<T> introduction is recommended from this evidence alone.
 - Remaining Stage 1 gates: full protocol compatibility matrix; deterministic AsyncFramedChannel close/completion races; recovery failure injection; complete Supervisor callback/destruction map; complete lock-order graph; reconciliation of all intentionally ignored Status/optional/bool/RecoveryReport results.
 - Stage 1 remains in progress. No runtime source or test code changed in this continuation.
+
+
+## 22. Supervisor lifecycle / callback ownership map（第三轮续审）
+
+### 22.1 Startup 与失败回滚
+
+- `Supervisor::start` 由 `lifecycle_mutex_` 串行化；先取得 RuntimeLock、加载并恢复旧 manifest，再启动 IO runtime、timer service、control executor。
+- 每个 Worker 启动前先创建 IPC listener、sideband listener、liveness token，并通过 `record_pending_worker` 持久化 pending record；成功 spawn 后将 `WorkerSession` 加入 SharedState，再完成 sideband accept、IPC handshake、`complete_worker_record`、channel start 和 Ready 状态提交。
+- 中途失败统一走 `fail_start`：先释放 start 持有的 lifecycle lock，再调用 `stop()` 回滚已登记的 sessions。对于尚未登记进 SharedState 的局部对象，清理主要依赖局部 RAII 对象析构。
+- 已定位的边界：manifest pending record 的保存、spawn 成功、session 登记、handshake 完成是不同提交点；本轮未对每个失败点逐一进行 fault injection，不能据静态路径宣称全部回滚组合已验证。
+
+### 22.2 Reconnect / replacement
+
+- channel read failure callback 使用 weak SharedState / weak executor / weak WorkerSession；通过 control executor 更新 Worker 状态，并以 WorkerId + Generation + ProcessInstanceId + channel_epoch 拒绝旧 channel callback。
+- reconnect monitor 是独立线程；它负责 Process running/wait/terminate、重连 accept、replacement launch 与 sideband 资源更换。Worker 状态提交经 `invoke_control` 串行化。
+- replacement 在 spawn 前先写 pending manifest；握手时先验证新 process instance，再写入 complete manifest，随后通过 control executor 更新 generation / process identity / session channel epoch。
+- process reap 后 `schedule_restart` 先调用 ResourceRegistry::recover_process，再调用 `recover_process_resources`，之后验证 liveness token 已释放、移除 manifest Worker record，最后才提交 Exited/Backoff/Failed 或 intentional-removal 状态。
+- 失败路径中 `schedule_restart` 的 manifest/token 验证失败会走 fail-closed：Worker 进入 Failed，清除 reconnect/restart 标志，不继续自动重启。
+
+### 22.3 Stop / destructor
+
+- `Supervisor::~Supervisor` 调用 `stop()`；`stop()` 同样由 `lifecycle_mutex_` 串行化。
+- stop 首先经 control executor 将 running/starting 置 false、Worker 转为 Stopping 并快照 sessions；随后取消 heartbeat timer、join reconnect thread，再请求 graceful shutdown、关闭 channels、wait/terminate Process。
+- wait 成功时执行 ResourceRegistry recovery、共享内存/transfer recovery、清理 Process、验证 liveness token、移除 manifest Worker record；最终在 control executor 清理 sessions，停止 IO、释放 timer/executor 和 RuntimeLock。
+- 若进程 wait 最终失败，stop 会保留错误并跳过该 session 的成功清理分支；但最终仍清空 SharedState::sessions 并释放运行服务/RuntimeLock。manifest Worker record 未被成功移除时可作为下一次启动恢复依据。需要专项验证“Supervisor 已 stop 但 Worker 仍存活/无法 reap”时，manifest 与 liveness token 是否足以保证下一次 start fail-closed；本轮未复现进程泄漏。
+- graceful shutdown future 的 Status 仍被丢弃，和 AUD-SUP-006 一致；Process wait/terminate 是最终清理判据。
+
+### 22.4 Recovery tracking 结果
+
+- `schedule_restart` 与 `stop` 都忽略 `ResourceRegistry::recover_process` 返回的 RecoveryReport；该报告目前仅包含 reclaimed_leases / retired_resources / removed_grants 计数，不携带失败状态，因此不能简单视为丢弃 Status。
+- 两条路径都调用 `recover_process_resources`；该函数会先把 process instance 放入 `recovering_processes`，收集受影响 pool/queue session，执行 pool recover / queue quarantine，最后无条件删除 session 的 process identity 和 recovering marker。
+- pool 的 optional recovery result 与 queue quarantine bool 被忽略的问题已由 AUD-REC-014 记录。此次调用点核对确认该问题同时影响 Worker restart 和 Supervisor stop 两条 reap 路径；应由同一修复/验收策略覆盖两条路径，避免只修其中一个 caller。
+- Native handle transfer 的 `process_exited` 在 `recover_process_resources` 内先于 pool/queue 操作执行；其目标是释放已确认退出进程对应的 retained lease。此顺序应在后续 failure-injection 测试中明确验证：即使 pool/queue 元数据损坏，也不能重新保留已退出进程的 native-handle lease。
+
+### 22.5 当前结论与未关闭项
+
+- 已建立 startup、reconnect/replacement、process reap/restart、stop/destructor 的静态生命周期顺序图；尚未完成所有异常出口的逐点 fault injection。
+- 未发现足以确认 callback use-after-free 的证据：主要异步 callback 使用 weak ownership，进入 control executor 后再校验 Worker identity/channel epoch；这只是已审查路径的正面证据，不代表全量证明。
+- `invoke_control` 仍无 executor-thread self-wait guard，且 `post` 失败/handler 异常时的 promise 完成行为未形成完整契约；保留为 P0-High proof item，不宣称已复现死锁。
+- 全局锁序仍未闭合：当前已知 SharedState mutex、manifest mutex、WorkerSession transfer/transfer-send mutex、NativeHandleTransferRegistry mutex、ResourceRegistry mutex；还需对每个嵌套调用点建立完整有向图，尤其检查锁内调用会析构 ResourceLease 的路径。
+- 本轮只扩充审计文档，没有修改 runtime source/test；Stage 1 仍为 in progress。
