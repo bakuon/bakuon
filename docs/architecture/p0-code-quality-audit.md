@@ -378,3 +378,54 @@ Stage 1 仍为 in progress，不签发全仓审计通过结论。已经完成第
 - Process/RuntimeLock 当前 Supervisor 使用路径有串行证据，但 public object concurrency contract 仍需明确。
 - Stage 1 继续保持 in progress；仍需完成全量锁图、session/callback destruction paths、SPSC/MPSC sequence 边界、Protocol compatibility matrix、Core Result/Status、CTest 完整映射及 post-rename manifest fault injection。
 - 本轮未修改任何 runtime source/test；未启动 Stage 2 设计或 P1。
+
+
+---
+
+# Stage 1 第四轮审计补充（SPSC / MPSC sequence 边界）
+
+- 续接日期：2027-01-01
+- 本轮范围：SPSC monotonic head/tail、MPSC per-cell sequence、sequence exhaustion、corrupt metadata 与 CTest 边界覆盖。
+
+## 15. Queue sequence arithmetic 与异常状态
+
+### 已确认的实现保护
+
+- SPSC `try_push` 检查 tail/head 顺序、occupancy 不超过 capacity，并在 head 达到 `uint64_t::max()` 时返回 SequenceExhausted；`try_pop` 检查相同 occupancy invariant，并在递增 tail 前保护最大值边界。
+- MPSC producer 在 reserve 前检查 `enqueue_position > max - capacity`；consumer 在读取前检查 `dequeue_position > max - capacity`，避免后续 `position + 1` / `position + capacity` 溢出。
+- MPSC cell sequence 采用 acquire load / release store；enqueue position 使用 CAS reservation；dequeue position 按单 consumer 模型 load/store。
+- MPSC consumer 对 cell sequence 小于预期返回 Empty，大于预期返回 Corrupt；queue quarantine 使用 release store，读写入口用 acquire load 检查 quarantine 状态。
+
+### AUD-MEM-011 — MPSC producer 对异常 future sequence 可能无界重试
+
+- 分类：Robustness / shared-memory corruption handling / concurrency
+- 优先级：P0-High（审查优先级；需确认共享内存损坏是否属于受支持的故障模型）
+- 状态：Risk requiring proof；尚未复现。
+- 证据：
+  - `src/memory/data_plane.cpp:1155-1194` 的 `MpscEventQueue::try_push` 在 cell sequence 等于 position 时尝试 CAS reserve；sequence 小于 position 时返回 Full；sequence 大于 position 时只重新读取 enqueue_position 并继续循环。
+  - 若 cell sequence 大于当前 position，但 enqueue_position 没有前进（例如映射中的 cell sequence 被破坏、或元数据不一致），循环会反复读取同一个 enqueue_position，没有 Corrupt/Backpressure/iteration bound 退出。
+  - 对照 `try_pop`（约 1196-1225），consumer 在 sequence 大于预期时会返回 Corrupt；producer 对应异常分支没有相同 fail-closed 处理。
+  - `MpscEventQueue::open` 校验 header/layout/range/alignment 和首个 cell atomic lock-free 属性，但没有逐 cell 校验运行期 sequence 与 enqueue/dequeue position 的一致性。
+- 影响：损坏或不一致的共享内存 cell sequence 可能令调用 try_push 的线程永久自旋，阻塞该 Worker 的调用线程；若调用线程承担关键控制或资源清理任务，影响可能扩大。
+- 不将其定性为已确认 bug：正常并发下 sequence 大于 position 可能表示另一个 producer 已推进 reservation，重新加载 enqueue_position 是算法的正常重试路径；需要通过受控故障注入区分“合法竞争进度”与“无进度的损坏状态”。
+- 建议：
+  1. 增加测试 seam，构造 cell.sequence > enqueue_position 对应 cell 的状态，并验证 try_push 不会无限自旋；
+  2. 评估在检测到 enqueue_position 无进度且 sequence 仍不一致时返回 Corrupt 或 quarantine；
+  3. 保留多 producer 合法竞争压力测试，避免把正常暂态误判为损坏；
+  4. 明确 queue quarantine 与 producer 已经 reserve 但尚未 publish 时的 fail-stop 语义。
+- 验收：确定性 corruption test、producer reservation race test、quarantine race test；在四平台 CI 运行，且不削弱现有 MPSC stress coverage。
+
+### 当前 CTest 覆盖边界
+
+- `tests/unit/test_memory_data_plane.cpp` 的 MPSC 场景使用 4 个 producer、每个 64 个 event、capacity 256；producer 总事件数恰好等于 capacity，随后一次性 drain。
+- 该测试覆盖多 producer 同时入队、事件去重/内容检查、空队列和 quarantine；但没有让 MPSC queue 在 consumer drain 后继续复用 cell，因此没有覆盖多轮 sequence wrap/reuse。
+- 同一测试对 SPSC Ring 覆盖满队列、drain、Empty；未构造接近 `uint64_t::max()` 的 head/tail 来验证 SequenceExhausted。
+- `tests/integration/test_shared_memory_slot_recovery.cpp` 验证 BufferPool slot generation 在进程恢复后递增，不等价于 SPSC/MPSC queue position/sequence exhaustion 验证。
+- 本轮没有发现明确的整数溢出路径；主要缺口是极值状态与损坏 sequence 的确定性测试。
+
+## 16. 本轮结论与剩余 Gate
+
+- 新增 AUD-MEM-011，保持 Risk requiring proof；未报告为已确认 P0 bug。
+- SPSC/MPSC 的正常路径、capacity 检查和 sequence exhaustion 防护可在代码中定位，但极值和 corruption 分支缺少对应测试。
+- MPSC 当前单元测试只完成一个 capacity 周期，不能证明 cell sequence 多轮复用正确。
+- Stage 1 继续 in progress；后续需要检查 Protocol compatibility matrix、Core Result/Status 错误传播、session/callback 析构路径和全量锁图。
